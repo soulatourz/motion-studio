@@ -1,0 +1,332 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<link rel="stylesheet" href="../engine/fonts.css">
+<style>html,body{margin:0;background:#fbf7ee;overflow:hidden} svg{position:absolute;left:0;top:0}</style>
+<script src="../engine/lib.js"></script>
+<script src="cartoon-props.js"></script>
+</head>
+<body>
+<svg id="stage" xmlns="http://www.w3.org/2000/svg" width="1080" height="1920" viewBox="0 0 1080 1920">
+  <defs>
+    <filter id="boil" filterUnits="userSpaceOnUse" x="-40" y="-40" width="1160" height="2000">
+      <feTurbulence id="turb" type="fractalNoise" baseFrequency="0.018" numOctaves="2" seed="1" result="n"/>
+      <feDisplacementMap in="SourceGraphic" in2="n" scale="5" xChannelSelector="R" yChannelSelector="G"/>
+    </filter>
+    <filter id="shadow" x="-20%" y="-20%" width="140%" height="140%"><feDropShadow dx="0" dy="8" stdDeviation="0" flood-color="#1d1d1f" flood-opacity="0.9"/></filter>
+  </defs>
+  <rect id="bg" x="0" y="0" width="1080" height="1920" fill="#fbf7ee"/>
+  <g id="worldWrap"><g id="world"></g></g>
+  <g id="hud"></g>
+</svg>
+<script>
+/* cartoon — hand-drawn cartoon explainer. Reads window.SPEC (see docs/cartoon.md). */
+const NS = 'http://www.w3.org/2000/svg';
+const INK = '#1d1d1f';
+const DEFAULT_SPEC = { scenes: [{ duration: 4, header: "Hello!", elements: [{ type: "figure", x: 540, y: 1400, scale: 1.6, pose: "wave", face: "happy", action: "wave" }] }] };
+const S = Object.assign({}, DEFAULT_SPEC, window.SPEC || {});
+const HALF = S.layout === 'half' || (S.height > 0 && S.height <= 1100);   // the top half of a split-screen reel
+const W = 1080, H = S.height || (HALF ? 960 : 1920);
+{ const st = document.getElementById('stage'); st.setAttribute('height', H); st.setAttribute('viewBox', `0 0 ${W} ${H}`); document.getElementById('bg').setAttribute('height', H); }
+const PAPER = S.paper || '#fbf7ee';
+document.getElementById('bg').setAttribute('fill', PAPER);
+const world = document.getElementById('world'), hud = document.getElementById('hud');
+if (S.boil !== false) document.getElementById('worldWrap').setAttribute('filter', 'url(#boil)');
+const el = (tag, attrs = {}, parent) => { const e = document.createElementNS(NS, tag); for (const k in attrs) e.setAttribute(k, attrs[k]); if (parent) parent.appendChild(e); return e; };
+const FONT = { hand: "'Patrick Hand', cursive", bold: "'Fredoka', 'Inter', sans-serif", sans: "'Inter', sans-serif" };
+
+// ---------------- stick figure rig ----------------
+// angles in degrees from straight down; positive swings toward the way the figure faces. Lower limbs are relative.
+const POSES = {
+  stand:  { aB: [-10, 6], aF: [10, -6], lB: [-5, 0], lF: [5, 0], torso: 0 },
+  sit:    { aB: [35, 55], aF: [45, 45], lB: [88, -92], lF: [92, -88], torso: 4, hip: 0 },
+  type:   { aB: [45, 50], aF: [55, 40], lB: [88, -92], lF: [92, -88], torso: 8 },
+  point:  { aB: [-12, 8], aF: [100, -8], lB: [-5, 0], lF: [5, 0], torso: 0 },
+  pointUp:{ aB: [-12, 8], aF: [160, -6], lB: [-5, 0], lF: [5, 0], torso: -2 },
+  wave:   { aB: [-12, 8], aF: [150, 30], lB: [-5, 0], lF: [5, 0], torso: 0 },
+  think:  { aB: [20, 70], aF: [25, 150], lB: [-5, 0], lF: [5, 0], torso: 0 },
+  shock:  { aB: [-140, -20], aF: [140, 20], lB: [-14, 4], lF: [14, -4], torso: -4 },
+  cheer:  { aB: [-165, 0], aF: [165, 0], lB: [-10, 0], lF: [10, 0], torso: 0 },
+  shrug:  { aB: [-50, -100], aF: [50, 100], lB: [-5, 0], lF: [5, 0], torso: 0 },
+  hold:   { aB: [40, 60], aF: [60, 40], lB: [-5, 0], lF: [5, 0], torso: 0 },
+  belly:  { aB: [25, 85], aF: [30, 80], lB: [-5, 0], lF: [5, 0], torso: 6 },
+  sitBelly:{ aB: [25, 85], aF: [30, 80], lB: [88, -92], lF: [92, -88], torso: 10 },
+  facepalm:{ aB: [-10, 6], aF: [40, 150], lB: [-5, 0], lF: [5, 0], torso: 8 },
+  walk:   { aB: [-20, 10], aF: [20, -10], lB: [-22, 10], lF: [22, -5], torso: 4 },
+  run:    { aB: [-50, 80], aF: [50, 80], lB: [-40, 60], lF: [45, -20], torso: 14 },
+  jump:   { aB: [-150, -10], aF: [150, 10], lB: [-30, 50], lF: [30, 50], torso: 0 },
+  sad:    { aB: [-6, 4], aF: [6, -4], lB: [-4, 0], lF: [4, 0], torso: 12 },
+  lie:    { aB: [-10, 6], aF: [10, -6], lB: [-5, 0], lF: [5, 0], torso: 0, rot: -90 }
+};
+const LEN = { torso: 100, head: 38, upperArm: 52, lowerArm: 50, thigh: 58, shin: 58 };
+function lerpPose(a, b, k) { const o = {}; for (const key of new Set([...Object.keys(a), ...Object.keys(b)])) { const va = a[key] ?? (Array.isArray(b[key]) ? [0, 0] : 0), vb = b[key] ?? va; o[key] = Array.isArray(va) ? [L.lerp(va[0], vb[0], k), L.lerp(va[1], vb[1], k)] : L.lerp(va, vb, k); } return o; }
+function limb(x, y, a1, a2, l1, l2, f) { const r1 = a1 * Math.PI / 180, r2 = (a1 + a2) * Math.PI / 180; const x1 = x + Math.sin(r1) * l1 * f, y1 = y + Math.cos(r1) * l1; return [x, y, x1, y1, x1 + Math.sin(r2) * l2 * f, y1 + Math.cos(r2) * l2]; }
+const FACES = {
+  neutral: { eye: 'dot', mouth: 'M-10 18 h20' }, happy: { eye: 'dot', mouth: 'M-14 12 q14 16 28 0' }, smile: { eye: 'dot', mouth: 'M-14 12 q14 16 28 0' },
+  sad: { eye: 'dot', mouth: 'M-14 22 q14 -14 28 0', brow: 'sad' }, shock: { eye: 'big', mouth: 'O' }, worried: { eye: 'dot', mouth: 'M-14 20 q7 -6 14 0 q7 6 14 0', brow: 'sad', sweat: true },
+  angry: { eye: 'dot', mouth: 'M-14 22 q14 -10 28 0', brow: 'angry' }, think: { eye: 'up', mouth: 'M0 18 h14' }, laugh: { eye: 'closed', mouth: 'D' }, wink: { eye: 'wink', mouth: 'M-14 12 q14 16 28 0' }, sleep: { eye: 'closed', mouth: 'M-6 18 h12' }, love: { eye: 'heart', mouth: 'M-14 12 q14 16 28 0' }
+};
+function buildFigure(spec) {
+  const g = el('g');
+  const body = el('g', {}, g);
+  const lw = spec.lineWidth || 9;
+  const paths = {};
+  ['lB', 'aB', 'torso', 'lF', 'aF'].forEach(k => { paths[k] = el('path', { fill: 'none', stroke: spec.color || INK, 'stroke-width': lw, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }, body); });
+  const head = el('g', {}, body);
+  el('circle', { r: LEN.head, fill: spec.skin || '#ffffff', stroke: spec.color || INK, 'stroke-width': lw * 0.8 }, head);
+  if (spec.hair) el('path', { d: spec.hair === 'long' ? 'M-38 -4 q-6 -46 38 -44 q44 -2 38 44 q-8 -30 -38 -30 q-30 0 -38 30z' : spec.hair === 'spiky' ? 'M-34 -16 l6 -26 l10 14 l8 -22 l10 20 l10 -20 l8 22 l10 -14 l4 26 q-36 -18 -66 0z' : 'M-36 -10 q2 -34 36 -34 q34 0 36 34 q-36 -18 -72 0z', fill: spec.hairColor || INK }, head);
+  const face = el('g', {}, head);
+  const prop = spec.holding && PROPS[spec.holding] ? el('g', {}, body) : null;
+  if (prop) prop.innerHTML = PROPS[spec.holding];
+  return { g, body, paths, head, face, prop, lw, faceName: null, spec };
+}
+function drawFace(F, name, t, talking, blink) {
+  const f = FACES[name] || FACES.neutral; const fc = F.face; let html = '';
+  const ex = 10, ey = -6;
+  const eye = (x) => {
+    if (blink || f.eye === 'closed') return `<path d="M${x - 6} ${ey} q6 5 12 0" fill="none" stroke="${INK}" stroke-width="4" stroke-linecap="round"/>`;
+    if (f.eye === 'big') return `<circle cx="${x}" cy="${ey}" r="8" fill="#fff" stroke="${INK}" stroke-width="3.5"/><circle cx="${x}" cy="${ey}" r="3.5" fill="${INK}"/>`;
+    if (f.eye === 'up') return `<circle cx="${x + 2}" cy="${ey - 3}" r="4.5" fill="${INK}"/>`;
+    if (f.eye === 'heart') return `<path d="M${x} ${ey + 5} l-6 -6 a3.5 3.5 0 0 1 6 -4 a3.5 3.5 0 0 1 6 4z" fill="#ff5a6e"/>`;
+    return `<circle cx="${x}" cy="${ey}" r="4.5" fill="${INK}"/>`;
+  };
+  html += eye(ex - 14) + (f.eye === 'wink' ? `<path d="M${ex + 8} ${ey} q6 5 12 0" fill="none" stroke="${INK}" stroke-width="4" stroke-linecap="round"/>` : eye(ex + 14));
+  if (f.brow === 'sad') html += `<path d="M${ex - 22} ${ey - 10} l10 -5 M${ex + 22} ${ey - 10} l-10 -5" stroke="${INK}" stroke-width="4" stroke-linecap="round"/>`;
+  if (f.brow === 'angry') html += `<path d="M${ex - 22} ${ey - 16} l12 6 M${ex + 22} ${ey - 16} l-12 6" stroke="${INK}" stroke-width="4" stroke-linecap="round"/>`;
+  let mouth = f.mouth;
+  if (talking) mouth = (Math.floor(t * 9) % 2) ? 'O' : 'M-10 18 q10 8 20 0';
+  if (mouth === 'O') html += `<ellipse cx="${ex}" cy="20" rx="8" ry="10" fill="${INK}"/>`;
+  else if (mouth === 'D') html += `<path d="M${ex - 14} 12 q14 22 28 0 z" fill="${INK}"/>`;
+  else html += `<path d="${mouth}" transform="translate(${ex},0)" fill="none" stroke="${INK}" stroke-width="4" stroke-linecap="round"/>`;
+  if (f.sweat) html += `<path d="M44 -26 q6 10 0 16 q-6 -6 0 -16z" fill="#8cc4ff" stroke="${INK}" stroke-width="2.5"/>`;
+  fc.innerHTML = html;
+}
+function poseFigure(F, P, t, facing, action, face, talking) {
+  const f = facing === 'left' ? -1 : 1;
+  let p = Object.assign({}, P);
+  // procedural actions
+  const ph = t * Math.PI * 2;
+  if (action === 'walk' || action === 'run') { const amp = action === 'run' ? 1.6 : 1; const s = Math.sin(ph * 1.4); p.lB = [-22 * s * amp, 10 + 20 * Math.max(0, -s)]; p.lF = [22 * s * amp, 10 + 20 * Math.max(0, s)]; p.aB = [24 * s * amp, 10]; p.aF = [-24 * s * amp, -10]; }
+  if (action === 'wave') p.aF = [p.aF[0], p.aF[1] + 28 * Math.sin(ph * 1.6)];
+  if (action === 'type') { p.aF = [p.aF[0] + 6 * Math.sin(ph * 4), p.aF[1]]; p.aB = [p.aB[0] + 6 * Math.sin(ph * 4 + 2), p.aB[1]]; }
+  if (action === 'shiver') { p.torso += 3 * Math.sin(ph * 9); }
+  const bob = (action === 'walk' || action === 'run' ? Math.abs(Math.sin(ph * 1.4)) * -6 : Math.sin(ph * 0.5) * 2.5);
+  const jumpY = action === 'jump' ? -Math.abs(Math.sin(ph * 0.9)) * 70 : 0;
+  const sitting = p.lB[0] > 60;
+  const hipY = sitting ? -LEN.shin : -(LEN.thigh + LEN.shin) + bob + jumpY;
+  const tr = (p.torso || 0) * Math.PI / 180;
+  const nx = Math.sin(tr) * LEN.torso * f, ny = hipY - Math.cos(tr) * LEN.torso;
+  F.paths.torso.setAttribute('d', `M0 ${hipY} L${nx} ${ny}`);
+  const sx = nx - Math.sin(tr) * 8 * f, sy = ny + Math.cos(tr) * 8;
+  const arm = (a) => limb(sx, sy, a[0] + (p.torso || 0), a[1], LEN.upperArm, LEN.lowerArm, f);
+  const leg = (a) => limb(0, hipY, a[0], a[1], LEN.thigh, LEN.shin, f);
+  const pl = (k, pts) => F.paths[k].setAttribute('d', `M${pts[0]} ${pts[1]} L${pts[2]} ${pts[3]} L${pts[4]} ${pts[5]}`);
+  const aF = arm(p.aF); pl('aB', arm(p.aB)); pl('aF', aF); pl('lB', leg(p.lB)); pl('lF', leg(p.lF));
+  const hx = nx + Math.sin(tr) * (LEN.head + 4) * f, hy = ny - Math.cos(tr) * (LEN.head + 4);
+  F.head.setAttribute('transform', `translate(${hx} ${hy}) scale(${f} 1)`);
+  if (F.prop) F.prop.setAttribute('transform', `translate(${aF[4]} ${aF[5] + 30}) scale(${0.45 * f} 0.45)`);
+  const blink = (t % 3.7) < 0.12;
+  drawFace(F, face, t, talking, blink);
+  F.body.setAttribute('transform', p.rot ? `rotate(${p.rot * f})` : '');
+}
+
+// ---------------- elements ----------------
+const textNode = (parent, txt, x, y, size, font, color, anchor = 'middle', weight) => {
+  const lines = String(txt).split('\n'); const lh = size * 1.12;
+  const t = el('text', { x, y: y - (lines.length - 1) * lh / 2, 'font-family': FONT[font] || font, 'font-size': size, 'font-weight': weight || (font === 'bold' ? 700 : 400), fill: color, 'text-anchor': anchor, 'dominant-baseline': 'middle' }, parent);
+  lines.forEach((ln, i) => { const ts = el('tspan', { x, dy: i === 0 ? 0 : lh }, t); ts.textContent = ln; });
+  return t;
+};
+function bubblePath(kind, w, h) {
+  const rx = w / 2, ry = h / 2;
+  if (kind === 'thought') { let d = ''; const n = 11; for (let i = 0; i < n; i++) { const a0 = i / n * Math.PI * 2, a1 = (i + 1) / n * Math.PI * 2; const x0 = Math.cos(a0) * rx, y0 = Math.sin(a0) * ry, x1 = Math.cos(a1) * rx, y1 = Math.sin(a1) * ry; const am = (a0 + a1) / 2; const cx = Math.cos(am) * rx * 1.22, cy = Math.sin(am) * ry * 1.22; d += (i === 0 ? `M${x0} ${y0}` : '') + ` Q${cx} ${cy} ${x1} ${y1}`; } return d + 'Z'; }
+  if (kind === 'shout') { let d = ''; const n = 18; for (let i = 0; i <= n; i++) { const a = i / n * Math.PI * 2; const r = i % 2 ? 0.78 : 1.08; d += (i === 0 ? 'M' : 'L') + `${Math.cos(a) * rx * r} ${Math.sin(a) * ry * r} `; } return d + 'Z'; }
+  return `M${-rx + 30} ${-ry} H${rx - 30} Q${rx} ${-ry} ${rx} ${-ry + 30} V${ry - 30} Q${rx} ${ry} ${rx - 30} ${ry} H${-rx + 30} Q${-rx} ${ry} ${-rx} ${ry - 30} V${-ry + 30} Q${-rx} ${-ry} ${-rx + 30} ${-ry} Z`;
+}
+function makeElement(e, parent) {
+  const g = el('g', {}, parent);
+  const inner = el('g', {}, g);
+  const o = { e, g, inner, update: null };
+  const sw = e.strokeWidth || 6;
+  switch (e.type) {
+    case 'figure': { const F = buildFigure(e); inner.appendChild(F.g); o.F = F; break; }
+    case 'prop': { inner.innerHTML = PROPS[e.name] || ''; if (!PROPS[e.name]) console.warn('unknown prop ' + e.name); break; }
+    case 'emoji': { const t = el('text', { x: 0, y: 0, 'font-size': e.size || 160, 'text-anchor': 'middle', 'dominant-baseline': 'middle', 'font-family': 'Noto Color Emoji' }, inner); t.textContent = e.char; break; }
+    case 'text': { textNode(inner, e.text, 0, 0, e.size || 60, e.font || 'hand', e.color || INK, e.align === 'left' ? 'start' : e.align === 'right' ? 'end' : 'middle', e.weight); break; }
+    case 'bubble': {
+      const w = e.w || 360, h = e.h || 220, kind = e.kind || 'speech';
+      if (e.tail) {
+        const [tx, ty] = [e.tail[0] - e.x, e.tail[1] - e.y];
+        if (kind === 'thought') { [0.55, 0.78].forEach((k, i) => el('circle', { cx: tx * k, cy: ty * k, r: [24, 14][i], fill: '#fff', stroke: INK, 'stroke-width': sw }, inner)); }
+        else { const a = Math.atan2(ty, tx), b = 26; el('path', { d: `M${Math.cos(a + 1.57) * b} ${Math.sin(a + 1.57) * b} L${tx} ${ty} L${Math.cos(a - 1.57) * b} ${Math.sin(a - 1.57) * b} Z`, fill: '#fff', stroke: INK, 'stroke-width': sw, 'stroke-linejoin': 'round' }, inner); }
+      }
+      el('path', { d: bubblePath(kind, w, h), fill: e.fill || '#fff', stroke: INK, 'stroke-width': sw, 'stroke-linejoin': 'round' }, inner);
+      if (e.tail && kind === 'speech') { const [tx, ty] = [e.tail[0] - e.x, e.tail[1] - e.y]; const a = Math.atan2(ty, tx); el('path', { d: `M${Math.cos(a + 1.57) * 22} ${Math.sin(a + 1.57) * 22} L${Math.cos(a - 1.57) * 22} ${Math.sin(a - 1.57) * 22}`, stroke: e.fill || '#fff', 'stroke-width': sw + 4 }, inner); }
+      if (e.text) textNode(inner, e.text, 0, 4, e.size || 64, e.font || 'bold', e.color || INK, 'middle', e.font === 'hand' ? 400 : 700);
+      if (e.content) e.content.forEach(c => { const sub = makeElement(Object.assign({ x: 0, y: 0 }, c, { at: (c.at ?? 0) + (e.at ?? 0) }), inner); o.children = (o.children || []).concat(sub); });
+      break;
+    }
+    case 'label': {
+      const size = e.size || 46; const pad = 28;
+      if (e.to) { const lp = el('path', { d: `M0 0 L${e.to[0] - e.x} ${e.to[1] - e.y}`, stroke: INK, 'stroke-width': 4, 'stroke-linecap': 'round', fill: 'none' }, inner); el('circle', { cx: e.to[0] - e.x, cy: e.to[1] - e.y, r: 7, fill: INK }, inner); o.line = lp; }
+      const box = el('rect', { fill: e.fill || '#fff', stroke: INK, 'stroke-width': 4.5 }, inner);
+      const t = textNode(inner, e.text, 0, 2, size, e.font || 'bold', e.color || INK, 'middle', 600);
+      o.fit = () => { const b = t.getBBox(); box.setAttribute('x', b.x - pad); box.setAttribute('y', b.y - pad * 0.45); box.setAttribute('width', b.width + pad * 2); box.setAttribute('height', b.height + pad * 0.9); box.setAttribute('rx', Math.min(30, (b.height + pad) / 2)); };
+      break;
+    }
+    case 'card': {
+      const w = e.w || 820, rows = e.rows || [], rh = e.rowHeight || 120, h = rows.length * rh + 50;
+      el('rect', { x: -w / 2 + 8, y: -h / 2 + 10, width: w, height: h, rx: 34, fill: INK }, inner);
+      el('rect', { x: -w / 2, y: -h / 2, width: w, height: h, rx: 34, fill: e.fill || '#fff', stroke: INK, 'stroke-width': 5 }, inner);
+      rows.forEach((r, i) => {
+        const y = -h / 2 + 25 + rh * (i + 0.5);
+        if (r.icon) { if (PROPS[r.icon]) { const ic = el('g', { transform: `translate(${-w / 2 + 80} ${y + 34}) scale(0.42)` }, inner); ic.innerHTML = PROPS[r.icon]; } else { const t = el('text', { x: -w / 2 + 80, y: y + 4, 'font-size': 64, 'text-anchor': 'middle', 'dominant-baseline': 'middle', 'font-family': 'Noto Color Emoji' }, inner); t.textContent = r.icon; } }
+        textNode(inner, r.title || '', -w / 2 + 150, y - (r.sub ? 20 : 0), r.size || 50, 'bold', INK, 'start', 700);
+        if (r.sub) textNode(inner, r.sub, -w / 2 + 150, y + 26, 36, 'bold', '#5a5650', 'start', 600);
+      });
+      break;
+    }
+    case 'arrow': {
+      const [x0, y0] = e.from, [x1, y1] = e.to; const mx = (x0 + x1) / 2, my = (y0 + y1) / 2; const bend = e.bend ?? 0.25;
+      const cx = mx - (y1 - y0) * bend, cy = my + (x1 - x0) * bend;
+      const p = el('path', { d: `M${x0} ${y0} Q${cx} ${cy} ${x1} ${y1}`, fill: 'none', stroke: e.color || INK, 'stroke-width': e.width || 7, 'stroke-linecap': 'round' }, inner);
+      const a = Math.atan2(y1 - cy, x1 - cx), hl = 30;
+      el('path', { d: `M${x1 - Math.cos(a - 0.5) * hl} ${y1 - Math.sin(a - 0.5) * hl} L${x1} ${y1} L${x1 - Math.cos(a + 0.5) * hl} ${y1 - Math.sin(a + 0.5) * hl}`, fill: 'none', stroke: e.color || INK, 'stroke-width': e.width || 7, 'stroke-linecap': 'round', 'stroke-linejoin': 'round', class: 'head' }, inner);
+      o.noPos = true; if (!e.anim) e.anim = 'draw';
+      break;
+    }
+    case 'flow': {
+      const path = el('path', { d: e.path, fill: 'none', stroke: 'none' }, inner); o.noPos = true; o.flowPath = path;
+      o.dots = Array.from({ length: e.count || 6 }, (_, i) => el('circle', { r: e.r || 16, fill: e.color || '#fff', stroke: INK, 'stroke-width': 4 }, inner));
+      break;
+    }
+    case 'path': { el('path', { d: e.d, fill: e.fill || 'none', stroke: e.stroke || INK, 'stroke-width': e.width || sw, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }, inner); o.noPos = !('x' in e); break; }
+    case 'svg': { inner.innerHTML = e.svg || ''; o.noPos = !('x' in e); break; }
+    case 'counter': { o.txt = textNode(inner, '0', 0, 0, e.size || 120, e.font || 'bold', e.color || INK, 'middle', 700); break; }
+    default: console.warn('unknown element type ' + e.type);
+  }
+  // draw-on setup
+  if (e.anim === 'draw') {
+    o.strokes = [...inner.querySelectorAll('path,line,polyline,circle,rect,ellipse,polygon')].filter(n => n.getAttribute('stroke') && n.getAttribute('stroke') !== 'none').map(n => { let len = 0; try { len = n.getTotalLength(); } catch (err) { len = 1000; } n.style.strokeDasharray = len; n.style.strokeDashoffset = len; return { n, len, fill: n.getAttribute('fill') }; });
+    o.strokes.forEach(s => { if (s.fill && s.fill !== 'none') s.n.style.fillOpacity = 0; });
+  }
+  return o;
+}
+function keyed(e, prop, t) { // value of a keyframed property: e.keys = [{at, x, y, pose, face, ...}]
+  let v = e[prop];
+  (e.keys || []).forEach(k => { if (k[prop] !== undefined && t >= k.at) v = k[prop]; });
+  return v;
+}
+function keyedNum(e, prop, t, base) { // eased transitions between keyframes
+  let v = base; let prevAt = e.at ?? 0;
+  (e.keys || []).forEach(k => { if (k[prop] === undefined) return; const d = k.dur ?? 0.6; if (t >= k.at) { v = L.lerp(v, k[prop], L.ease.inOut(L.prog(t, k.at, d))); } prevAt = k.at; });
+  return v;
+}
+function poseAt(e, t) {
+  let cur = POSES[e.pose || 'stand'] || POSES.stand;
+  (e.keys || []).forEach(k => { if (!k.pose || t < k.at) return; const target = POSES[k.pose] || POSES.stand; cur = lerpPose(cur, target, L.ease.inOut(L.prog(t, k.at, k.dur ?? 0.35))); });
+  return cur;
+}
+function updateElement(o, t) {
+  const e = o.e; const at = e.at ?? 0; const lt = t - at;
+  const outAt = e.out;
+  let vis = lt >= 0 && (outAt === undefined || t < outAt + 0.35);
+  o.g.style.display = vis ? '' : 'none';
+  if (!vis) return;
+  const anim = e.anim || (e.type === 'bubble' || e.type === 'label' || e.type === 'emoji' || e.type === 'card' ? 'pop' : 'fade');
+  let k = 1, sc = 1, dy = 0;
+  const d = e.animDur || (anim === 'draw' ? 0.9 : 0.45);
+  if (anim === 'pop') { sc = L.ease.outBack(L.prog(lt, 0, d)); k = L.clamp(lt / 0.15); }
+  else if (anim === 'fade') k = L.ep(lt, 0, d);
+  else if (anim === 'rise') { k = L.ep(lt, 0, d); dy = (1 - L.ease.outQuint(L.prog(lt, 0, d))) * 80; }
+  else if (anim === 'draw') { const p = L.prog(lt, 0, d); o.strokes.forEach(s => { s.n.style.strokeDashoffset = s.len * (1 - L.ease.inOut(p)); if (s.fill && s.fill !== 'none') s.n.style.fillOpacity = L.prog(lt, d * 0.6, d * 0.5); }); }
+  if (outAt !== undefined && t >= outAt) { const q = L.prog(t, outAt, 0.35); k *= 1 - q; sc *= 1 - 0.3 * q; }
+  const x = keyedNum(e, 'x', t, e.x ?? 0), y = keyedNum(e, 'y', t, e.y ?? 0);
+  const scale = keyedNum(e, 'scale', t, e.scale ?? 1);
+  let rot = e.rotate || 0;
+  if (e.wiggle) rot += Math.sin(t * 30) * 4;
+  if (e.float) dy += Math.sin(t * 2 + (e.x || 0)) * 8;
+  const flip = e.flip ? -1 : 1;
+  if (o.noPos) o.g.setAttribute('transform', '');
+  else o.g.setAttribute('transform', `translate(${x} ${y + dy}) rotate(${rot})`);
+  o.inner.setAttribute('transform', o.noPos ? '' : `scale(${scale * sc * flip} ${scale * sc})`);
+  o.g.style.opacity = k;
+  if (o.F) poseFigure(o.F, poseAt(e, t), t, keyed(e, 'facing', t) || 'right', keyed(e, 'action', t), keyed(e, 'face', t) || 'neutral', (e.talk || []).some(([a, b]) => t >= a && t <= b));
+  if (o.fit && !o.fitted) { o.fit(); o.fitted = true; }
+  if (o.dots) { const len = o.flowPath.getTotalLength(); const n = o.dots.length; o.dots.forEach((dt, i) => { const u = ((lt * (e.speed || 0.22)) + i / n) % 1; const p = o.flowPath.getPointAtLength(u * len); dt.setAttribute('cx', p.x); dt.setAttribute('cy', p.y); dt.setAttribute('r', (e.r || 16) * Math.min(1, Math.min(u, 1 - u) * 8)); }); }
+  if (o.txt) { const p = L.ease.inOut(L.prog(lt, 0, e.countDur || 1.5)); o.txt.firstChild.textContent = (e.prefix || '') + L.group(e.value * p) + (e.suffix || ''); }
+  (o.children || []).forEach(c => updateElement(c, t));
+}
+
+// ---------------- scenes ----------------
+const scenes = []; let tAcc = 0;
+(S.scenes || []).forEach((sc, i) => {
+  const g = el('g', {}, world);
+  const hg = el('g', {}, hud);
+  const start = tAcc, dur = sc.duration || 5; tAcc += dur;
+  if (sc.bg) el('rect', { x: -2000, y: -2000, width: 5080, height: 5920, fill: sc.bg }, g);
+  const items = (sc.elements || []).map(e => makeElement(e, g));
+  // header
+  let hdr = null;
+  if (sc.header) {
+    const band = sc.headerStyle === 'band' || (sc.headerStyle === undefined && i > 0);
+    const hh = HALF ? (sc.subheader ? 226 : 168) : (sc.subheader ? 360 : 300);   // half: a low header, one line
+    if (band) el('path', { d: `M0 0 H1080 V${hh - 20} Q810 ${hh + 14} 540 ${hh - 12} Q270 ${hh - 36} 0 ${hh} Z`, fill: sc.headerColor || '#cfe6ff', stroke: INK, 'stroke-width': 6 }, hg);
+    const title = HALF ? textNode(hg, String(sc.header).replace(/\n/g, ' '), 540, sc.subheader ? 92 : 104, sc.headerSize || 62, 'bold', INK, 'middle', 700)
+      : textNode(hg, sc.header, 540, sc.subheader ? 175 : 190, sc.headerSize || 84, 'bold', INK, 'middle', 700);
+    if (sc.subheader) textNode(hg, sc.subheader, 540, HALF ? 172 : 290, HALF ? 36 : 44, 'bold', '#4a4740', 'middle', 600);
+    hdr = hg;
+  }
+  scenes.push({ sc, g, hg, items, start, dur });
+});
+const DURATION = S.duration || tAcc;
+
+function camAt(sc, lt) {
+  const ks = sc.camera || [{ at: 0, x: 540, y: H / 2, zoom: 1 }];
+  let c = Object.assign({ x: 540, y: H / 2, zoom: 1 }, ks[0]);
+  for (let i = 1; i < ks.length; i++) { const a = ks[i - 1], b = ks[i]; if (lt >= a.at) { const k = L.ease.inOut(L.prog(lt, a.at, b.at - a.at)); c = { x: L.lerp(a.x ?? 540, b.x ?? 540, k), y: L.lerp(a.y ?? H / 2, b.y ?? H / 2, k), zoom: L.lerp(a.zoom ?? 1, b.zoom ?? 1, k) }; } }
+  return c;
+}
+
+window.renderFrame = (t) => {
+  document.getElementById('turb').setAttribute('seed', 1 + Math.floor(t * (S.boilRate || 8)) % 4);
+  scenes.forEach((s, i) => {
+    const lt = t - s.start;
+    const tr = s.sc.transition || (i < scenes.length - 1 ? { type: 'fade' } : null);
+    const trDur = tr?.dur ?? 0.6;
+    const active = lt >= 0 && (lt < s.dur || i === scenes.length - 1);
+    const outgoing = tr && lt >= s.dur - trDur && lt < s.dur;
+    s.g.style.display = active ? '' : 'none'; s.hg.style.display = active ? '' : 'none';
+    if (!active) return;
+    let c = camAt(s.sc, lt);
+    let alpha = 1;
+    if (outgoing) {
+      const k = L.ease.in(L.prog(lt, s.dur - trDur, trDur));
+      if (tr.type === 'zoom') { c = { x: L.lerp(c.x, tr.x ?? 540, k), y: L.lerp(c.y, tr.y ?? H / 2, k), zoom: c.zoom * Math.pow(tr.zoom || 6, k) }; alpha = 1 - L.prog(lt, s.dur - trDur * 0.35, trDur * 0.35); }
+      else if (tr.type === 'fade') alpha = 1 - k;
+      else if (tr.type === 'slide') c = { x: c.x + k * 1080, y: c.y, zoom: c.zoom };
+    }
+    // incoming scene after a zoom transition starts slightly zoomed out
+    const prev = scenes[i - 1]; const ptr = prev && prev.sc.transition;
+    let inK = 1;
+    if (i > 0) { inK = L.ep(lt, 0, 0.5); if (ptr && ptr.type === 'zoom') c = { x: c.x, y: c.y, zoom: c.zoom * L.lerp(0.75, 1, L.ease.outQuint(L.prog(lt, 0, 0.7))) }; }
+    s.g.setAttribute('transform', `translate(540 ${H / 2}) scale(${c.zoom}) translate(${-c.x} ${-c.y})`);
+    s.g.style.opacity = alpha * inK;
+    const hk = L.ep(lt, 0.05, 0.5, 'outQuint');
+    s.hg.setAttribute('transform', `translate(0 ${(1 - hk) * -60})`);
+    s.hg.style.opacity = hk * (outgoing && tr.type !== 'zoom' ? alpha : outgoing ? 1 - L.prog(lt, s.dur - trDur, trDur * 0.5) : 1);
+    s.items.forEach(o => updateElement(o, lt));
+  });
+};
+
+window.sceneReady = (async () => {
+  await Promise.all(["700 80px Fredoka", "600 40px Fredoka", "40px 'Patrick Hand'", "600 40px Inter"].map(f => document.fonts.load(f).catch(() => null)));
+  await document.fonts.ready;
+  window.renderFrame(0);
+  L.autoplay(DURATION);
+  return { width: W, height: H, duration: DURATION, fps: S.fps || 30 };
+})();
+</script>
+</body>
+</html>

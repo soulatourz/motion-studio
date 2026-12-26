@@ -1,0 +1,17 @@
+{
+  "layout": "half",
+  "from": "Brandenburg Gate",
+  "to": "Checkpoint Charlie",
+  "distance": "1.5 km",
+  "time": "18 min",
+  "mode": "walk",
+  "route": [
+    [52.51627, 13.3777],
+    [52.5129, 13.3781],
+    [52.5111, 13.3786],
+    [52.5104, 13.382],
+    [52.5098, 13.3878],
+    [52.5075, 13.3904]
+  ],
+  "theme": "light"
+}

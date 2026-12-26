@@ -1,0 +1,332 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<link rel="stylesheet" href="../engine/fonts.css">
+<style>html,body{margin:0;background:#07070b;overflow:hidden}</style>
+<script src="../engine/lib.js"></script>
+</head>
+<body>
+<script>
+/* simulation — satisfying simulations with sound. type: "ring" | "layers" | "galton" | "scale". See docs/simulation.md. */
+const S = Object.assign({ type: 'ring' }, window.SPEC || {});
+const HALF = S.layout === 'half' || (S.height > 0 && S.height <= 1100);   // the top half of a split-screen reel
+const W = S.width || 1080, H = S.height || (HALF ? 960 : 1920);
+const ctx = L.setupCanvas(W, H);
+const DT = 1 / 240;
+const DURATION = S.duration || ({ ring: 24, layers: 22, galton: 22 }[S.type] || 0);
+const BG = S.background || (S.type === 'scale' ? '#04040a' : '#07070b');
+const rngSeed = S.seed || 7;
+
+// ---------- music: notes for bounces (MIDI numbers). Default: a pentatonic run. ----------
+const SCALES = { pentatonic: [0, 2, 4, 7, 9], major: [0, 2, 4, 5, 7, 9, 11], minor: [0, 2, 3, 5, 7, 8, 10], dreamy: [0, 4, 7, 11, 14] };
+const midiHz = m => 440 * Math.pow(2, (m - 69) / 12);
+function noteSeq(i) {
+  if (S.notes && S.notes.length) return midiHz(S.notes[i % S.notes.length]);
+  const sc = SCALES[S.scale || 'pentatonic'] || SCALES.pentatonic, root = S.root || 60;
+  const pattern = [0, 1, 2, 3, 4, 3, 2, 1, 2, 3, 4, 5, 6, 5, 4, 3];
+  const k = pattern[i % pattern.length] + Math.floor(i / pattern.length) % 2 * 2;
+  return midiHz(root + sc[k % sc.length] + 12 * Math.floor(k / sc.length));
+}
+
+let state = null, simT = 0, events = [];
+const sfx = (type, extra = {}) => events.push(Object.assign({ t: simT, type }, extra));
+window.getAudioEvents = () => events;
+
+// ---------- half layout (the top half of a split-screen reel): the simulation fills the frame, the words go in the corners ----------
+let COUNTER = null;
+function cornerText(text, corner, size, weight, alpha = 1, maxW = 400, maxLines = 3) {
+  ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.globalAlpha = alpha;
+  ctx.letterSpacing = '-1px';
+  const sz = L.fitFont(ctx, text, weight, 'Inter', size, maxW, maxLines, 26);
+  const lines = String(text).includes('\n') ? String(text).split('\n') : L.wrap(ctx, text, maxW);
+  const right = corner.includes('right'), bottom = corner.includes('bottom');
+  const x = right ? W - 44 : 44, lh = sz * 1.06;
+  const y0 = bottom ? H - 50 - (lines.length - 1) * lh : 44 + sz * 0.8;
+  ctx.textAlign = right ? 'right' : 'left'; ctx.lineJoin = 'round'; ctx.lineWidth = sz * 0.22; ctx.strokeStyle = 'rgba(4,4,10,0.85)'; ctx.fillStyle = '#fff';
+  lines.forEach((ln, i) => { ctx.strokeText(ln, x, y0 + i * lh); ctx.fillText(ln, x, y0 + i * lh); });
+  ctx.restore();
+}
+function halfView(st) {
+  if (S.type === 'galton') {
+    const y0 = st.top - 185, y1 = st.floor + 14, k = Math.min(1, (H - 70) / (y1 - y0), (W - 60) / (st.bins * st.sp));
+    return { k, x: W / 2, y: 35 + (H - 70 - (y1 - y0) * k) / 2 - y0 * k + CY * k, wy: CY };
+  }
+  const R = S.type === 'layers' ? (S.radius || 470) : (S.radius || 400);
+  return { k: Math.min(1, (H / 2 - 52) / R), x: W / 2, y: H / 2 + 6, wy: CY };
+}
+function header(t) {
+  if (!S.title) return;
+  if (HALF) { cornerText(S.title, 'top-left', 50, 900, L.ep(t, 0.1, 0.6, 'outQuint'), S.type === 'scale' ? 560 : 380); return; }
+  ctx.fillStyle = '#fff'; ctx.textAlign = 'center'; ctx.letterSpacing = '-3px';
+  const size = L.fitFont(ctx, S.title, 900, 'Inter', 88, W - 120, 2, 44);
+  const lines = String(S.title).includes('\n') ? String(S.title).split('\n') : L.wrap(ctx, S.title, W - 120);
+  const k = L.ep(t, 0.1, 0.6, 'outQuint');
+  ctx.globalAlpha = k;
+  lines.forEach((ln, i) => ctx.fillText(ln, W / 2, 250 + i * size * 1.02 + (1 - k) * 30));
+  ctx.globalAlpha = 1; ctx.letterSpacing = '0px';
+  if (S.subtitle) { ctx.font = '600 38px Inter'; ctx.fillStyle = 'rgba(255,255,255,0.65)'; ctx.fillText(S.subtitle, W / 2, 250 + lines.length * size * 1.02 + 6); }
+}
+function counter(text, y = 1640) {
+  if (HALF) { COUNTER = text; return; }
+  ctx.font = '800 54px Inter'; ctx.fillStyle = '#fff'; ctx.textAlign = 'center'; ctx.letterSpacing = '-1px';
+  ctx.fillText(text, W / 2, y); ctx.letterSpacing = '0px';
+}
+function handle() { if (!S.handle) return; if (HALF) { ctx.save(); ctx.font = '600 28px Inter'; ctx.fillStyle = 'rgba(255,255,255,0.5)'; ctx.textAlign = 'right'; ctx.fillText(S.handle, W - 44, H - 50); ctx.restore(); return; } ctx.font = '600 30px Inter'; ctx.fillStyle = 'rgba(255,255,255,0.45)'; ctx.textAlign = 'center'; ctx.fillText(S.handle, W / 2, 1720); }
+
+// =====================================================================================
+// RING: balls bounce inside a rotating ring with a gap. An escaping ball becomes `split` new balls.
+// LAYERS: one ball inside nested rings; every escape shatters a ring.
+// =====================================================================================
+const CX = W / 2, CY = S.centerY || 1010;
+function ringInit() {
+  const rand = L.seeded(rngSeed);
+  const st = { rand, balls: [], bounces: 0, escapes: 0, particles: [], rings: [] };
+  const mk = (x, y, speed) => { const a = rand() * Math.PI * 2; return { x, y, vx: Math.cos(a) * speed, vy: Math.sin(a) * speed, r: S.ballSize || 16, hue: rand() * 360, trail: [] }; };
+  st.mk = mk;
+  if (S.type === 'layers') {
+    const n = S.rings || 12, r0 = S.innerRadius || 120, r1 = S.radius || 470;
+    for (let i = 0; i < n; i++) st.rings.push({ r: r0 + (r1 - r0) * (i / Math.max(1, n - 1)), a: rand() * Math.PI * 2, w: (S.spin || 0.9) * (i % 2 ? -1 : 1) * (1 + i * 0.04), gap: S.gap || 0.42, alive: true, hue: (200 + i * 25) % 360 });
+    st.balls.push(mk(CX, CY - 20, 420));
+  } else {
+    st.rings.push({ r: S.radius || 400, a: -Math.PI / 2, w: S.spin || 1.1, gap: S.gap || 0.75, alive: true, hue: 195 });
+    for (let i = 0; i < (S.startBalls || 1); i++) st.balls.push(mk(CX + (rand() - 0.5) * 40, CY - 40, 460));
+  }
+  return st;
+}
+function angDiff(a, b) { let d = (a - b) % (Math.PI * 2); if (d < -Math.PI) d += Math.PI * 2; if (d > Math.PI) d -= Math.PI * 2; return d; }
+function ringStep(st) {
+  const g = S.gravity ?? 1500, maxBalls = S.maxBalls || 260, split = S.split ?? 2;
+  st.rings.forEach(r => r.a += r.w * DT);
+  const ringIdx = st.rings.findIndex(r => r.alive);
+  const newBalls = [];
+  for (let bi = st.balls.length - 1; bi >= 0; bi--) {
+    const b = st.balls[bi];
+    b.vy += g * DT; b.x += b.vx * DT; b.y += b.vy * DT;
+    const dx = b.x - CX, dy = b.y - CY, d = Math.hypot(dx, dy);
+    const ring = S.type === 'layers' ? st.rings[ringIdx] : st.rings[0];
+    if (!ring) { if (d > 1400) st.balls.splice(bi, 1); continue; }
+    if (d + b.r > ring.r - 6 && d < ring.r + 4) {
+      const ang = Math.atan2(dy, dx);
+      const inGap = Math.abs(angDiff(ang, ring.a)) < ring.gap / 2 - Math.asin(Math.min(1, b.r / ring.r)) * 0.6;
+      if (!inGap && d + b.r > ring.r - 6) {
+        const nx = dx / d, ny = dy / d, vn = b.vx * nx + b.vy * ny;
+        if (vn > 0) {
+          b.vx -= 2 * vn * nx; b.vy -= 2 * vn * ny;
+          // keep the energy up and add a little spin from the ring
+          const sp = Math.hypot(b.vx, b.vy), target = Math.max(sp * (S.bounce ?? 1.0), S.minSpeed || 700);
+          b.vx = b.vx / sp * target + (-ny) * ring.w * 30; b.vy = b.vy / sp * target + nx * ring.w * 30;
+          const push = d + b.r - (ring.r - 6); b.x -= nx * push; b.y -= ny * push;
+          if (S.grow) b.r = Math.min(b.r * (1 + S.grow), ring.r * 0.8);
+          sfx('pluck', { freq: noteSeq(st.bounces), gain: Math.min(0.5, 2.2 / Math.sqrt(st.balls.length + 3)) });
+          st.bounces++; b.flash = simT;
+        }
+      }
+    }
+    if (d - b.r > ring.r + 8) {
+      if (S.type === 'layers') {
+        ring.alive = false; st.escapes++;
+        for (let k = 0; k < 46; k++) { const a = st.rand() * Math.PI * 2; st.particles.push({ x: CX + Math.cos(a) * ring.r, y: CY + Math.sin(a) * ring.r, vx: Math.cos(a) * (200 + st.rand() * 500), vy: Math.sin(a) * (200 + st.rand() * 500) - 200, t0: simT, hue: ring.hue }); }
+        sfx('bell', { freq: noteSeq(st.escapes * 3 + 7) / 2, gain: 0.55 }); sfx('boom', { gain: 0.35 });
+      } else {
+        st.balls.splice(bi, 1); st.escapes++;
+        for (let k = 0; k < 14; k++) { const a = st.rand() * Math.PI * 2; st.particles.push({ x: b.x, y: b.y, vx: Math.cos(a) * 300, vy: Math.sin(a) * 300, t0: simT, hue: b.hue }); }
+        sfx('pop', { gain: 0.35 });
+        for (let k = 0; k < split && st.balls.length + newBalls.length < maxBalls; k++) newBalls.push(st.mk(CX + (st.rand() - 0.5) * 30, CY + (st.rand() - 0.5) * 30, 380 + st.rand() * 200));
+      }
+    }
+    if (Math.floor(simT * 60) !== Math.floor((simT - DT) * 60)) { b.trail.push([b.x, b.y]); if (b.trail.length > (S.trail ?? 10)) b.trail.shift(); }
+  }
+  st.balls.push(...newBalls);
+  st.particles = st.particles.filter(p => simT - p.t0 < 1.4);
+  st.particles.forEach(p => { p.vy += 900 * DT; p.x += p.vx * DT; p.y += p.vy * DT; });
+}
+function ringDraw(st, t) {
+  // rings
+  st.rings.forEach((r, i) => {
+    if (!r.alive) return;
+    const col = S.ringColor || `hsl(${r.hue},95%,62%)`;
+    ctx.save(); ctx.lineWidth = S.type === 'layers' ? 9 : 12; ctx.lineCap = 'round';
+    ctx.shadowColor = col; ctx.shadowBlur = 26; ctx.strokeStyle = col;
+    ctx.beginPath(); ctx.arc(CX, CY, r.r, r.a + r.gap / 2, r.a + Math.PI * 2 - r.gap / 2); ctx.stroke();
+    ctx.restore();
+  });
+  // particles
+  st.particles.forEach(p => { const k = 1 - (simT - p.t0) / 1.4; ctx.fillStyle = `hsla(${p.hue},95%,65%,${k})`; ctx.fillRect(p.x - 4, p.y - 4, 8, 8); });
+  // balls + trails
+  st.balls.forEach(b => {
+    const col = S.ballColor || `hsl(${(b.hue + t * 40) % 360},95%,62%)`;
+    if (b.trail.length > 1) { ctx.lineCap = 'round'; for (let i = 1; i < b.trail.length; i++) { ctx.strokeStyle = col; ctx.globalAlpha = i / b.trail.length * 0.5; ctx.lineWidth = b.r * 2 * i / b.trail.length; ctx.beginPath(); ctx.moveTo(b.trail[i - 1][0], b.trail[i - 1][1]); ctx.lineTo(b.trail[i][0], b.trail[i][1]); ctx.stroke(); } ctx.globalAlpha = 1; }
+    const fl = b.flash !== undefined ? Math.max(0, 1 - (simT - b.flash) / 0.15) : 0;
+    ctx.save(); ctx.shadowColor = col; ctx.shadowBlur = 18 + 30 * fl; ctx.fillStyle = fl > 0.5 ? '#fff' : col;
+    ctx.beginPath(); ctx.arc(b.x, b.y, b.r * (1 + 0.25 * fl), 0, Math.PI * 2); ctx.fill(); ctx.restore();
+  });
+  const left = st.rings.filter(r => r.alive).length;
+  if (S.type === 'layers') counter(S.counterText ? S.counterText.replace('{n}', left) : `${left} rings left`);
+  else counter(S.counterText ? S.counterText.replace('{n}', st.balls.length) : `Balls: ${st.balls.length}`);
+}
+
+// =====================================================================================
+// GALTON board: balls fall through pegs and pile up into a bell curve.
+// =====================================================================================
+function galtonInit() {
+  const rows = S.rows || (HALF ? 10 : 14), sp = S.spacing || 58, top = 540, pegR = 6;   // half: a shorter board, so the balls stay big
+  const pegs = [];
+  for (let r = 0; r < rows; r++) for (let c = 0; c <= r; c++) pegs.push({ x: CX + (c - r / 2) * sp, y: top + r * sp * 0.86, row: r });
+  const bins = rows + 1, binTop = top + rows * sp * 0.86 + 20, floor = S.floor || (HALF ? top + rows * sp * 0.86 + 20 + 390 : 1560);
+  const r = S.ballSize || 6, colW = r * 2.05, perRow = Math.max(1, Math.floor((sp - 6) / colW));
+  return { rand: L.seeded(rngSeed), rows, sp, top, pegR, pegs, bins, binTop, floor, r, colW, perRow, balls: [], released: 0, counts: new Array(bins).fill(0), settled: 0, hits: 0 };
+}
+// Each ball hops from peg to peg, left or right 50/50 - so the piles always grow into a bell curve.
+function galtonStep(st) {
+  const total = S.balls || 420, rate = S.rate || 26, rowH = st.sp * 0.86;
+  while (st.released < total && st.released < simT * rate) {
+    st.balls.push({ k: 0, row: -1, x0: CX, y0: st.top - 110, x1: CX, y1: st.top - st.pegR - st.r, t0: simT, dur: 0.22, phase: 'hop', hue: 190 + st.rand() * 60 }); st.released++;
+  }
+  st.balls.forEach(b => {
+    if (b.phase === 'done' || simT < b.t0 + b.dur) return;
+    if (b.phase === 'hop') {
+      b.row++;
+      if (b.row < st.rows) {
+        st.hits++; if (st.hits % 3 === 0) sfx('tick', { gain: 0.1, freq: 1800 + st.rand() * 1800 });
+        const dir = st.rand() < 0.5 ? 0 : 1; b.k += dir;
+        const nx = CX + (b.k - (b.row + 1) / 2) * st.sp;
+        b.x0 = b.x1; b.y0 = b.y1; b.x1 = nx; b.y1 = st.top + (b.row + 1) * rowH - st.pegR - st.r; b.t0 += b.dur; b.dur = Math.max(0.075, 0.16 - b.row * 0.006);
+        if (b.row === st.rows - 1) { b.y1 = st.binTop; }
+      } else {
+        const bin = b.k, k = st.counts[bin]++;
+        const bx = CX + (bin - st.bins / 2 + 0.5) * st.sp;
+        b.x0 = b.x1; b.y0 = b.y1; b.x1 = bx + ((k % st.perRow) - (st.perRow - 1) / 2) * st.colW; b.y1 = st.floor - st.r - Math.floor(k / st.perRow) * st.r * 2;
+        b.t0 += b.dur; b.dur = Math.sqrt(2 * Math.max(10, b.y1 - b.y0) / 2200); b.phase = 'fall'; b.bin = bin;
+      }
+    } else if (b.phase === 'fall') { b.phase = 'done'; st.settled++; sfx('pluck', { freq: noteSeq(b.bin), gain: 0.14 }); }
+  });
+}
+function galtonPos(b, st) {
+  if (b.phase === 'done') return [b.x1, b.y1];
+  const u = L.clamp((simT - b.t0) / b.dur);
+  if (b.phase === 'fall') return [L.lerp(b.x0, b.x1, Math.min(1, u * 2)), L.lerp(b.y0, b.y1, u * u)];
+  return [L.lerp(b.x0, b.x1, u), L.lerp(b.y0, b.y1, u * u) - Math.sin(Math.PI * u) * st.sp * 0.22];
+}
+function galtonDraw(st, t) {
+  // funnel
+  ctx.strokeStyle = 'rgba(255,255,255,0.35)'; ctx.lineWidth = 4; ctx.beginPath(); ctx.moveTo(CX - 130, st.top - 170); ctx.lineTo(CX - 18, st.top - 70); ctx.moveTo(CX + 130, st.top - 170); ctx.lineTo(CX + 18, st.top - 70); ctx.stroke();
+  st.pegs.forEach(p => { ctx.beginPath(); ctx.arc(p.x, p.y, st.pegR, 0, Math.PI * 2); ctx.fillStyle = 'rgba(255,255,255,0.75)'; ctx.fill(); });
+  // bin walls
+  ctx.strokeStyle = 'rgba(255,255,255,0.25)'; ctx.lineWidth = 3;
+  for (let i = 0; i <= st.bins; i++) { const x = CX + (i - st.bins / 2) * st.sp; ctx.beginPath(); ctx.moveTo(x, st.binTop + 30); ctx.lineTo(x, st.floor); ctx.stroke(); }
+  ctx.beginPath(); ctx.moveTo(CX - st.bins / 2 * st.sp, st.floor); ctx.lineTo(CX + st.bins / 2 * st.sp, st.floor); ctx.stroke();
+  st.balls.forEach(b => { const [x, y] = galtonPos(b, st); ctx.beginPath(); ctx.arc(x, y, st.r, 0, Math.PI * 2); ctx.fillStyle = S.ballColor || `hsl(${b.hue},90%,62%)`; ctx.fill(); });
+  // bell curve once most balls have landed
+  const total = S.balls || 420, k = L.ep(st.settled / total, 0.85, 0.15, 'out');
+  if (k > 0 && S.curve !== false) {
+    const n = st.rows, mean = n / 2, sd = Math.sqrt(n) / 2, perRow = st.perRow;
+    ctx.save(); ctx.globalAlpha = k; ctx.strokeStyle = S.curveColor || '#ff4f9a'; ctx.lineWidth = 7; ctx.shadowColor = ctx.strokeStyle; ctx.shadowBlur = 20; ctx.beginPath();
+    for (let i = 0; i <= 200; i++) { const xb = i / 200 * (st.bins) - 0.5; const pdf = Math.exp(-((xb - mean) ** 2) / (2 * sd * sd)) / (sd * Math.sqrt(2 * Math.PI)); const h = pdf * total / perRow * st.r * 2.0;
+      const x = CX + (xb - st.bins / 2 + 0.5) * st.sp, y = st.floor - h; i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); }
+    ctx.stroke(); ctx.restore();
+    if (S.curveLabel !== '') { ctx.globalAlpha = k; ctx.font = '800 46px Inter'; ctx.fillStyle = S.curveColor || '#ff4f9a'; ctx.textAlign = 'center'; ctx.fillText(S.curveLabel || 'the bell curve', CX, st.binTop + 10); ctx.globalAlpha = 1; }
+  }
+  counter(S.counterText ? S.counterText.replace('{n}', st.released) : `${st.released} / ${total}`, 1650);
+}
+
+// =====================================================================================
+// SCALE: things side by side, the camera zooms out to each bigger one.
+// =====================================================================================
+let SC = null;
+function scaleInit() {
+  const items = (S.items || []).map(it => Object.assign({}, it)).sort((a, b) => a.size - b.size);
+  let x = 0;
+  items.forEach((it, i) => { const r = it.size / 2; if (i > 0) x += items[i - 1].size / 2 + Math.max(r, items[i - 1].size / 2) * 0.35 + r; it.x = x; it.r = r; });
+  const per = S.perItem || 2.6;
+  const dur = S.duration || (items.length * per + 2.2);
+  const stars = []; const rand = L.seeded(rngSeed); for (let i = 0; i < 260; i++) stars.push([rand() * W, rand() * H, rand() * 1.8 + 0.3, rand()]);
+  SC = { items, per, dur, stars };
+  return { items };
+}
+function scaleCam(t) {
+  const it = SC.items, per = SC.per, n = it.length;
+  const f = L.clamp((t - 0.6) / per, 0, n - 1);
+  const i = Math.floor(f), k = L.ease.inOut(f - i);
+  const a = it[i], b = it[Math.min(n - 1, i + 1)];
+  const FR = HALF ? H * 0.31 : W * 0.42;   // how big the item in focus is on screen
+  const sA = FR / a.r, sB = FR / b.r;
+  const s = Math.exp(L.lerp(Math.log(sA), Math.log(sB), k));
+  // keep the focus between the current item and the next, and show the previous ones to the left
+  const fx = L.lerp(a.x, b.x, k);
+  return { s, fx, i: Math.min(n - 1, Math.round(f)) };
+}
+function drawSphere(it, x, y, r) {
+  if (r < 0.6) { ctx.fillStyle = it.color || '#9cc'; ctx.fillRect(x - 0.6, y - 0.6, 1.2, 1.2); return; }
+  const col = it.color || '#7fb7ff';
+  ctx.save();
+  if (it.kind === 'star') { ctx.shadowColor = col; ctx.shadowBlur = Math.min(160, r * 0.5); }
+  if (it.emoji) { ctx.font = `${r * 2}px "Noto Color Emoji"`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(it.emoji, x, y + r * 0.08); ctx.restore(); return; }
+  const g = ctx.createRadialGradient(x - r * 0.35, y - r * 0.4, r * 0.05, x, y, r);
+  g.addColorStop(0, it.kind === 'star' ? '#fffbe6' : (it.light || '#ffffff')); g.addColorStop(0.25, col); g.addColorStop(1, it.dark || (it.kind === 'star' ? col : '#05060a'));
+  ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fillStyle = g; ctx.fill();
+  ctx.shadowBlur = 0;
+  if (it.bands) { ctx.save(); ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.clip(); ctx.globalAlpha = 0.25; for (let k = -6; k <= 6; k++) { ctx.fillStyle = k % 2 ? '#000' : '#fff'; ctx.fillRect(x - r, y + k * r * 0.15, r * 2, r * 0.07); } ctx.restore(); }
+  if (it.ring) { ctx.strokeStyle = 'rgba(230,210,170,0.75)'; ctx.lineWidth = Math.max(1, r * 0.12); ctx.beginPath(); ctx.ellipse(x, y, r * 2, r * 0.45, -0.25, 0, Math.PI * 2); ctx.stroke(); }
+  ctx.restore();
+}
+let lastScaleI = -1;
+function scaleDraw(t) {
+  SC.stars.forEach(([x, y, r, a]) => { ctx.fillStyle = `rgba(255,255,255,${0.25 + 0.5 * a * (0.7 + 0.3 * Math.sin(t * 2 + x))})`; ctx.fillRect(x, y, r, r); });
+  const cam = scaleCam(t), cy = HALF ? 400 : 1020;
+  SC.items.forEach((it, i) => {
+    const x = W / 2 + (it.x - cam.fx) * cam.s, r = it.r * cam.s;
+    if (x + r < -50 || x - r > W + 50) return;
+    const appear = L.ep(t, 0.3 + Math.max(0, i - 1) * SC.per, 0.6);
+    ctx.globalAlpha = i === 0 ? 1 : appear;
+    drawSphere(it, x, cy, r);
+    // label under the item (only when it is big enough on screen)
+    if (r > 30 && r < 900) {
+      const la = L.clamp((r - 30) / 60) * ctx.globalAlpha;
+      ctx.globalAlpha = la; ctx.textAlign = 'center'; ctx.fillStyle = '#fff'; ctx.font = `800 ${HALF ? 46 : 50}px Inter`; ctx.letterSpacing = '-1px';
+      const ly = Math.min(cy + r + (HALF ? 70 : 80), HALF ? H - 110 : 1600);
+      ctx.fillText(it.name, x, ly); ctx.letterSpacing = '0px';
+      if (it.label) { ctx.font = `600 ${HALF ? 32 : 36}px Inter`; ctx.fillStyle = 'rgba(255,255,255,0.7)'; ctx.fillText(it.label, x, ly + (HALF ? 44 : 50)); }
+    }
+    ctx.globalAlpha = 1;
+  });
+}
+
+// ---------- main ----------
+const SIM = { ring: [ringInit, ringStep, ringDraw], layers: [ringInit, ringStep, ringDraw], galton: [galtonInit, galtonStep, galtonDraw] };
+let DUR = DURATION;
+if (S.type === 'scale') { scaleInit(); DUR = S.duration || SC.dur; }
+window.renderFrame = (t) => {
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.fillStyle = BG; ctx.fillRect(0, 0, W, H);
+  if (S.type !== 'scale') {
+    const gy = HALF ? H / 2 : CY;
+    const g = ctx.createRadialGradient(CX, gy, 50, CX, gy, 900); g.addColorStop(0, 'rgba(60,70,140,0.18)'); g.addColorStop(1, 'rgba(0,0,0,0)'); ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+  }
+  if (S.type === 'scale') {
+    const cam = scaleCam(t);
+    if (cam.i !== lastScaleI && t > 0.5) { simT = t; if (lastScaleI >= 0) { sfx('whoosh', { gain: 0.5, dur: 0.9 }); events.push({ t: t + 0.55, type: 'boom', gain: 0.3 }); } lastScaleI = cam.i; }
+    scaleDraw(t);
+  } else {
+    const [init, step, draw] = SIM[S.type] || SIM.ring;
+    if (!state || t < simT - 1e-6) { state = init(); simT = 0; events = []; }
+    while (simT + DT <= t + 1e-9) { simT += DT; step(state); }
+    if (HALF) {
+      const v = halfView(state);
+      ctx.save(); ctx.translate(v.x, v.y); ctx.scale(v.k, v.k); ctx.translate(-CX, -v.wy);
+      draw(state, t); ctx.restore();
+      if (COUNTER !== null) cornerText(COUNTER, S.type === 'galton' ? 'top-right' : 'bottom-left', 46, 800, 1, 420, 1);
+    } else draw(state, t);
+  }
+  header(t); handle();
+  if (S.endText && t > DUR - 2.2) { const k = L.ep(t, DUR - 2.2, 0.5, 'outBack'); ctx.save(); ctx.globalAlpha = L.clamp(k); ctx.translate(W / 2, HALF ? H - 120 : 1420); ctx.scale(k, k); ctx.font = `900 ${HALF ? 62 : 76}px Inter`; ctx.textAlign = 'center'; ctx.lineJoin = 'round'; ctx.lineWidth = 12; ctx.strokeStyle = '#000'; ctx.strokeText(S.endText, 0, 0); ctx.fillStyle = S.accent || '#3DA5FF'; ctx.fillText(S.endText, 0, 0); ctx.restore(); }
+};
+window.sceneReady = (async () => {
+  await L.loadFonts(['600 40px Inter', '800 40px Inter', '900 40px Inter']);
+  window.renderFrame(0);
+  L.autoplay(DUR);
+  return { width: W, height: H, duration: DUR, fps: S.fps || 30 };
+})();
+</script>
+</body>
+</html>

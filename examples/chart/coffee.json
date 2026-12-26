@@ -1,0 +1,40 @@
+{
+  "title": "Coffee sold\nthis week",
+  "subtitle": "cups per day (sample data)",
+  "label": "TOTAL CUPS",
+  "chip": "7 days",
+  "chipSub": "sample café",
+  "bars": [
+    {
+      "label": "Sun",
+      "value": 149
+    },
+    {
+      "label": "Mon",
+      "value": 182
+    },
+    {
+      "label": "Tue",
+      "value": 164
+    },
+    {
+      "label": "Wed",
+      "value": 205
+    },
+    {
+      "label": "Thu",
+      "value": 231
+    },
+    {
+      "label": "Fri",
+      "value": 287
+    },
+    {
+      "label": "Sat",
+      "value": 318,
+      "note": "Saturday"
+    }
+  ],
+  "highlight": "max",
+  "theme": "midnight"
+}

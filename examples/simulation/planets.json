@@ -1,0 +1,59 @@
+{
+  "type": "scale",
+  "title": "How big is the Sun,\nreally?",
+  "perItem": 2.4,
+  "items": [
+    {
+      "name": "Moon",
+      "size": 3474,
+      "label": "3,474 km",
+      "color": "#b9b9b9"
+    },
+    {
+      "name": "Mercury",
+      "size": 4879,
+      "label": "4,879 km",
+      "color": "#a8988a"
+    },
+    {
+      "name": "Mars",
+      "size": 6779,
+      "label": "6,779 km",
+      "color": "#d0603a"
+    },
+    {
+      "name": "Earth",
+      "size": 12742,
+      "label": "12,742 km",
+      "color": "#3f7fe0"
+    },
+    {
+      "name": "Neptune",
+      "size": 49244,
+      "label": "49,244 km",
+      "color": "#4b6fff"
+    },
+    {
+      "name": "Saturn",
+      "size": 116460,
+      "label": "116,460 km",
+      "color": "#d9bf86",
+      "ring": true,
+      "bands": true
+    },
+    {
+      "name": "Jupiter",
+      "size": 139820,
+      "label": "139,820 km",
+      "color": "#d7a46e",
+      "bands": true
+    },
+    {
+      "name": "Sun",
+      "size": 1392700,
+      "label": "1,392,700 km",
+      "color": "#ffb02e",
+      "kind": "star"
+    }
+  ]
+}

@@ -1,0 +1,457 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<link rel="stylesheet" href="../engine/fonts.css">
+<style>html,body{margin:0;background:#000;overflow:hidden} canvas{position:absolute;left:0;top:0}</style>
+<script src="../engine/lib.js"></script>
+<script type="importmap">{"imports":{"three":"../vendor/three/three.module.min.js"}}</script>
+</head>
+<body>
+<canvas id="bg"></canvas><canvas id="gl"></canvas><canvas id="ui"></canvas>
+<script type="module">
+/* breakdown — exploded-view product reel in 3D. Reads window.SPEC (see docs/breakdown.md). */
+import * as THREE from 'three';
+import { RoomEnvironment } from '../vendor/three/RoomEnvironment.js';
+let resolveReady; window.sceneReady = new Promise(r => (resolveReady = r));
+
+const DEFAULT_SPEC = {
+  title: "Inside a\ncar key",
+  theme: "dark",
+  parts: [
+    { name: "Buttons", note: "RUBBER KEYPAD", shape: "keypad", size: [1.6, 0.22, 0.62], buttons: 3, icons: ["car", "unlock", "lock"], material: "rubber", color: "#2b2b30" },
+    { name: "Top shell", note: "HARD PLASTIC CASE", shape: "shell", size: [1.9, 0.2, 0.95], holeRow: 3, material: "plastic", color: "#141416", led: { x: 0.4, z: -0.05, color: "#ff3b30" } },
+    { name: "Transponder chip", note: "LETS THE ENGINE START", shape: "capsule", size: [0.32, 1.25], material: "frosted", inner: "coil" },
+    { name: "Circuit board", note: "RADIO + ANTENNA", shape: "board", size: [1.6, 0.06, 0.82], chips: 3, material: "pcb" },
+    { name: "Coin battery", note: "CR2032, 3 V", shape: "coin", size: [0.72, 0.1], text: "CR2032\n3V", material: "metal" },
+    { name: "Metal blade", note: "FLIPS OUT", shape: "blade", size: [1.8, 0.07, 0.24], material: "steel" },
+    { name: "Bottom shell", note: "BATTERY COVER", shape: "shell", size: [1.9, 0.22, 0.95], recess: 0.3, material: "plastic", color: "#141416" }
+  ]
+};
+const S = Object.assign({}, DEFAULT_SPEC, window.SPEC || {});
+const HALF = S.layout === 'half' || (S.height > 0 && S.height <= 1100);   // the top half of a split-screen reel
+const W = S.width || 1080, H = S.height || (HALF ? 960 : 1920);
+const THEMES = {
+  dark: { bg0: '#2a2a31', bg1: '#060607', text: '#ffffff', note: '#9d9da6', line: 'rgba(255,255,255,0.55)', dot: '#ffffff', env: 0.9, key: 2.4, rim: '#8fb4ff' },
+  light: { bg0: '#ffffff', bg1: '#d9dade', text: '#111114', note: '#6b6b74', line: 'rgba(0,0,0,0.45)', dot: '#111114', env: 1.0, key: 2.0, rim: '#ffffff' },
+  blueprint: { bg0: '#1f4f8f', bg1: '#08182e', text: '#ffffff', note: '#a9c6ee', line: 'rgba(255,255,255,0.6)', dot: '#ffffff', env: 0.9, key: 2.2, rim: '#bcd6ff' }
+};
+const T = Object.assign({}, THEMES[S.theme] || THEMES.dark, S.colors || {});
+const parts = S.parts || [];
+const N = parts.length;
+
+// ---------- timing ----------
+const tObj = 0.25, tExplode = 1.9, explodeDur = 1.3, explodeStagger = Math.min(0.09, 0.6 / Math.max(1, N));
+const tLabels = tExplode + 1.0, labelStagger = Math.min(0.28, 2.2 / Math.max(1, N));
+const DURATION = S.duration || Math.max(7.5, tLabels + labelStagger * N + 2.2);
+
+// ---------- canvases ----------
+const bg = document.getElementById('bg'); bg.width = W; bg.height = H;
+const ui = document.getElementById('ui'); ui.width = W; ui.height = H;
+const gl = document.getElementById('gl');
+const bctx = bg.getContext('2d'), ctx = ui.getContext('2d');
+{
+  const g = bctx.createRadialGradient(W * 0.42, H * 0.36, 40, W * 0.5, H * 0.5, H * 0.8);
+  g.addColorStop(0, T.bg0); g.addColorStop(1, T.bg1);
+  bctx.fillStyle = g; bctx.fillRect(0, 0, W, H);
+}
+
+const renderer = new THREE.WebGLRenderer({ canvas: gl, antialias: true, alpha: true, preserveDrawingBuffer: true });
+renderer.setPixelRatio(1); renderer.setSize(W, H, false);
+gl.style.width = W + 'px'; gl.style.height = H + 'px';
+renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 1.05;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+const scene = new THREE.Scene();
+const pmrem = new THREE.PMREMGenerator(renderer);
+scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+scene.environmentIntensity = T.env;
+const key = new THREE.DirectionalLight(0xffffff, T.key); key.position.set(3, 6, 4); scene.add(key);
+const rim = new THREE.DirectionalLight(new THREE.Color(T.rim), 1.6); rim.position.set(-4, 2.5, -5); scene.add(rim);
+scene.add(new THREE.AmbientLight(0xffffff, 0.15));
+const camera = new THREE.PerspectiveCamera(24, W / H, 0.1, 200);
+const rand = L.seeded(7);
+
+await L.loadFonts(['500 40px Inter', '800 40px Inter', '900 40px Inter', '500 25px "JetBrains Mono"']);
+
+// ---------- materials ----------
+function material(name = 'plastic', color, extra = {}) {
+  const P = {
+    plastic: { color: '#1c1c20', roughness: 0.38, metalness: 0, clearcoat: 0.4, clearcoatRoughness: 0.35 },
+    glossy: { color: '#1c1c20', roughness: 0.15, metalness: 0, clearcoat: 1, clearcoatRoughness: 0.1 },
+    matte: { color: '#3a3a40', roughness: 0.85, metalness: 0 },
+    rubber: { color: '#2a2a2e', roughness: 0.92, metalness: 0 },
+    metal: { color: '#cfd2d6', roughness: 0.26, metalness: 1 },
+    steel: { color: '#b7bbc1', roughness: 0.34, metalness: 1 },
+    chrome: { color: '#ffffff', roughness: 0.06, metalness: 1 },
+    aluminum: { color: '#d6d8db', roughness: 0.45, metalness: 1 },
+    gold: { color: '#e0b04f', roughness: 0.28, metalness: 1 },
+    copper: { color: '#c47b45', roughness: 0.32, metalness: 1 },
+    brass: { color: '#c9a44a', roughness: 0.35, metalness: 1 },
+    pcb: { color: '#2e7a46', roughness: 0.5, metalness: 0, clearcoat: 0.6, clearcoatRoughness: 0.3 },
+    glass: { color: '#dfeaf2', roughness: 0.04, metalness: 0, transparent: true, opacity: 0.28, clearcoat: 1 },
+    frosted: { color: '#e9edf2', roughness: 0.55, metalness: 0, transparent: true, opacity: 0.5 },
+    ceramic: { color: '#f3f2ef', roughness: 0.22, metalness: 0, clearcoat: 0.6 },
+    fabric: { color: '#505058', roughness: 1, metalness: 0 },
+    wood: { color: '#a0703f', roughness: 0.7, metalness: 0 },
+    foam: { color: '#d9d4c8', roughness: 1, metalness: 0 },
+    glow: { color: '#000000', roughness: 0.4, metalness: 0, emissive: '#36a3ff', emissiveIntensity: 2.2 }
+  };
+  const p = Object.assign({}, P[name] || P.plastic, extra);
+  if (color) { if (name === 'glow') p.emissive = color; else p.color = color; }
+  const m = new THREE.MeshPhysicalMaterial(p);
+  if (p.transparent) m.depthWrite = false;
+  return m;
+}
+
+// ---------- geometry helpers ----------
+function rrPath(path, cx, cy, w, d, r) {
+  const x = cx - w / 2, y = cy - d / 2; r = Math.max(0.001, Math.min(r, w / 2 - 0.0005, d / 2 - 0.0005));
+  path.moveTo(x + r, y); path.lineTo(x + w - r, y); path.absarc(x + w - r, y + r, r, -Math.PI / 2, 0);
+  path.lineTo(x + w, y + d - r); path.absarc(x + w - r, y + d - r, r, 0, Math.PI / 2);
+  path.lineTo(x + r, y + d); path.absarc(x + r, y + d - r, r, Math.PI / 2, Math.PI);
+  path.lineTo(x, y + r); path.absarc(x + r, y + r, r, Math.PI, Math.PI * 1.5);
+  return path;
+}
+function extrude(shape, h, bev) {
+  bev = Math.min(bev, h * 0.45);
+  const g = new THREE.ExtrudeGeometry(shape, { depth: Math.max(0.001, h - 2 * bev), bevelEnabled: bev > 0, bevelThickness: bev, bevelSize: bev, bevelSegments: 4, curveSegments: 24 });
+  g.rotateX(-Math.PI / 2); g.translate(0, -(h - 2 * bev) / 2, 0); g.computeVertexNormals();
+  return g;
+}
+function slabGeo(w, h, d, r, holes = []) {
+  const bev = Math.min(h * 0.3, 0.05);
+  const s = rrPath(new THREE.Shape(), 0, 0, w - 2 * bev, d - 2 * bev, r);
+  holes.forEach(o => {
+    const p = new THREE.Path();
+    if (o.r !== undefined && o.w === undefined) p.absarc(o.x * w, -o.z * d, o.r * w, 0, Math.PI * 2, true);
+    else rrPath(p, o.x * w, -o.z * d, o.w * w, o.d * d, (o.round ?? 0.25) * Math.min(o.w * w, o.d * d));
+    s.holes.push(p);
+  });
+  return extrude(s, h, bev);
+}
+function canvasTex(w, h, draw) {
+  const c = document.createElement('canvas'); c.width = w; c.height = h;
+  draw(c.getContext('2d'), w, h);
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4;
+  return t;
+}
+function drawIcon(g, name, x, y, s, color) {
+  g.save(); g.translate(x, y); g.strokeStyle = color; g.fillStyle = color; g.lineWidth = s * 0.09; g.lineCap = 'round'; g.lineJoin = 'round';
+  const lock = open => {
+    g.beginPath(); g.roundRect(-s * 0.3, -s * 0.05, s * 0.6, s * 0.45, s * 0.06); g.fill();
+    g.beginPath(); g.arc(0, -s * 0.05, s * 0.2, Math.PI, open ? Math.PI * 1.75 : 0); if (!open) g.lineTo(s * 0.2, -s * 0.05); g.stroke();
+  };
+  switch (name) {
+    case 'lock': lock(false); break;
+    case 'unlock': lock(true); break;
+    case 'car': g.beginPath(); g.moveTo(-s * 0.45, s * 0.12); g.lineTo(-s * 0.4, -s * 0.05); g.lineTo(-s * 0.2, -s * 0.08); g.lineTo(-s * 0.05, -s * 0.25); g.lineTo(s * 0.25, -s * 0.25); g.lineTo(s * 0.42, -s * 0.05); g.lineTo(s * 0.45, s * 0.12); g.closePath(); g.stroke();
+      g.beginPath(); g.arc(-s * 0.25, s * 0.15, s * 0.08, 0, 7); g.arc(s * 0.25, s * 0.15, s * 0.08, 0, 7); g.fill(); break;
+    case 'power': g.beginPath(); g.arc(0, s * 0.03, s * 0.3, -Math.PI * 0.32, Math.PI * 1.32); g.stroke(); g.beginPath(); g.moveTo(0, -s * 0.35); g.lineTo(0, -s * 0.02); g.stroke(); break;
+    case 'plus': g.beginPath(); g.moveTo(-s * 0.3, 0); g.lineTo(s * 0.3, 0); g.moveTo(0, -s * 0.3); g.lineTo(0, s * 0.3); g.stroke(); break;
+    case 'minus': g.beginPath(); g.moveTo(-s * 0.3, 0); g.lineTo(s * 0.3, 0); g.stroke(); break;
+    case 'play': g.beginPath(); g.moveTo(-s * 0.18, -s * 0.28); g.lineTo(s * 0.3, 0); g.lineTo(-s * 0.18, s * 0.28); g.closePath(); g.fill(); break;
+    case 'dot': g.beginPath(); g.arc(0, 0, s * 0.14, 0, 7); g.fill(); break;
+    case 'light': g.beginPath(); g.arc(0, -s * 0.06, s * 0.2, 0, 7); g.stroke(); g.beginPath(); g.moveTo(-s * 0.1, s * 0.25); g.lineTo(s * 0.1, s * 0.25); g.stroke(); break;
+    default: g.font = `700 ${s * 0.55}px Inter`; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(name, 0, s * 0.02);
+  }
+  g.restore();
+}
+function topPlane(w, d, tex, y, opts = {}) {
+  const m = new THREE.MeshPhysicalMaterial(Object.assign({ map: tex, transparent: true, roughness: 0.5, metalness: 0 }, opts));
+  const p = new THREE.Mesh(new THREE.PlaneGeometry(w, d), m);
+  p.rotation.x = -Math.PI / 2; p.position.y = y;
+  return p;
+}
+
+// ---------- shapes ----------
+// size is [width (x), thickness (y), depth (z)] unless noted. Returns a Group centred at its middle.
+function buildPart(p, k) {
+  const g = new THREE.Group();
+  const sz = (p.size || [1.6, 0.2, 0.9]).map(v => v * k);
+  const [w, h, d] = [sz[0], sz[1] ?? 0.2 * k, sz[2] ?? sz[0]];
+  const m = () => material(p.material, p.color);
+  const add = (geo, mat, x = 0, y = 0, z = 0) => { const me = new THREE.Mesh(geo, mat); me.position.set(x, y, z); g.add(me); return me; };
+  switch (p.shape) {
+    case 'shell': {
+      let holes = p.holes || [];
+      if (p.holeRow) { const n = p.holeRow; holes = holes.concat(Array.from({ length: n }, (_, i) => ({ x: (i - (n - 1) / 2) * (0.62 / n) - 0.08, z: 0, w: 0.5 / n, d: 0.5, round: 0.3 }))); }
+      add(slabGeo(w, h, d, p.radius !== undefined ? p.radius * k : Math.min(w, d) * 0.42, holes), m());
+      if (p.recess) add(new THREE.CylinderGeometry(p.recess * d * 1.2, p.recess * d * 1.2, 0.01 * k, 48), material('matte', '#0b0b0c'), w * 0.1, h / 2 + 0.002, 0);
+      break;
+    }
+    case 'keypad': {
+      const n = p.buttons || 3, bw = (w * 0.86) / n, gap = bw * 0.1;
+      add(slabGeo(w, h * 0.35, d, Math.min(w, d) * 0.4), m(), 0, -h * 0.32, 0);
+      for (let i = 0; i < n; i++) {
+        const x = -w * 0.43 + bw * (i + 0.5);
+        add(slabGeo(bw - gap, h * 0.7, d * 0.8, (bw - gap) * 0.28), m(), x, h * 0.12, 0);
+        if (p.icons && p.icons[i]) {
+          const tex = canvasTex(256, 256, (c, cw, ch) => drawIcon(c, p.icons[i], cw / 2, ch / 2, cw * 0.62, '#e9e9ee'));
+          const ic = topPlane((bw - gap) * 0.62, (bw - gap) * 0.62, tex, h * 0.47 + 0.002, { roughness: 0.7 });
+          ic.position.x = x; g.add(ic);
+        }
+      }
+      break;
+    }
+    case 'board': {
+      add(slabGeo(w, h, d, Math.min(w, d) * (p.radius ?? 0.18)), m());
+      const tex = canvasTex(1024, Math.round(1024 * d / w), (c, cw, ch) => {
+        c.clearRect(0, 0, cw, ch);
+        c.strokeStyle = 'rgba(160,230,170,0.55)'; c.lineWidth = 3;
+        for (let i = 0; i < 70; i++) { let x = rand() * cw, y = rand() * ch; c.beginPath(); c.moveTo(x, y); for (let j = 0; j < 3; j++) { if (rand() < 0.5) x += (rand() - 0.5) * cw * 0.4; else y += (rand() - 0.5) * ch * 0.4; c.lineTo(x, y); } c.stroke(); }
+        c.fillStyle = '#e8c35a'; for (let i = 0; i < 90; i++) { c.beginPath(); c.arc(rand() * cw, rand() * ch, 4 + rand() * 4, 0, 7); c.fill(); }
+        c.font = '600 26px Inter'; c.fillStyle = 'rgba(255,255,255,0.7)'; c.fillText(p.boardText || 'REV 2.1', cw * 0.08, ch * 0.88);
+      });
+      g.add(topPlane(w * 0.9, d * 0.86, tex, h / 2 + 0.003, { roughness: 0.4 }));
+      const n = p.chips ?? 3;
+      for (let i = 0; i < n; i++) {
+        const cs = Math.min(w / (n + 1.5), d * 0.42);
+        const x = -w * 0.34 + (w * 0.68) * (n === 1 ? 0.5 : i / (n - 1));
+        const chip = add(slabGeo(cs, cs * 0.28, cs, cs * 0.08), material('plastic', '#1b1b1f'), x, h / 2 + cs * 0.14, (i % 2 ? -1 : 1) * d * 0.06);
+        add(new THREE.BoxGeometry(cs * 0.35, cs * 0.05, cs * 0.35), material('metal'), x, h / 2 + cs * 0.3, chip.position.z);
+      }
+      for (let i = 0; i < 6; i++) add(new THREE.BoxGeometry(w * 0.05, h * 0.9, d * 0.06), material('plastic', i % 2 ? '#d7c39a' : '#222'), (rand() - 0.5) * w * 0.7, h / 2 + h * 0.45, (rand() - 0.5) * d * 0.6);
+      break;
+    }
+    case 'coin': case 'disc': {
+      const r = w / 2, th = sz[1] ?? 0.1 * k;
+      add(new THREE.CylinderGeometry(r, r, th, 96), m());
+      add(new THREE.TorusGeometry(r - th * 0.15, th * 0.16, 12, 96), m(), 0, th / 2 - th * 0.12, 0).rotation.x = Math.PI / 2;
+      if (p.text) {
+        const tex = canvasTex(512, 512, (c, cw) => {
+          c.clearRect(0, 0, cw, cw); c.fillStyle = 'rgba(40,40,46,0.85)'; c.textAlign = 'center';
+          const lines = String(p.text).split('\n');
+          lines.forEach((ln, i) => { c.font = `800 ${i === 0 ? 92 : 70}px Inter`; c.fillText(ln, cw / 2, cw / 2 + (i - (lines.length - 1) / 2) * 100 + 30); });
+        });
+        g.add(topPlane(w * 0.86, w * 0.86, tex, th / 2 + 0.002, { roughness: 0.4, metalness: 0.2 }));
+      }
+      break;
+    }
+    case 'capsule': {
+      const r = w / 2, len = sz[1] ?? 1.2 * k;
+      const c = add(new THREE.CapsuleGeometry(r, Math.max(0.01, len - 2 * r), 12, 32), m());
+      c.rotation.z = Math.PI / 2;
+      if (p.inner !== 'none') {
+        const coil = canvasTex(512, 64, (cc, cw, ch) => { cc.fillStyle = '#8a4a22'; cc.fillRect(0, 0, cw, ch); cc.fillStyle = '#e08a4c'; for (let x = 0; x < cw; x += 10) cc.fillRect(x, 0, 6, ch); });
+        coil.wrapS = THREE.RepeatWrapping; coil.repeat.set(1, 1);
+        const inner = add(new THREE.CylinderGeometry(r * 0.55, r * 0.55, len * 0.55, 32), new THREE.MeshPhysicalMaterial({ map: coil, metalness: 0.9, roughness: 0.35 }));
+        inner.rotation.z = Math.PI / 2;
+        const core = add(new THREE.CylinderGeometry(r * 0.3, r * 0.3, len * 0.8, 24), material('plastic', '#3a3a3a'));
+        core.rotation.z = Math.PI / 2;
+      }
+      break;
+    }
+    case 'blade': {
+      const len = w, wid = d, th = h;
+      const s = new THREE.Shape();
+      const x0 = -len / 2 + wid * 0.9, x1 = len / 2;
+      s.moveTo(x0, -wid / 2); s.lineTo(x1 - wid * 0.6, -wid / 2); s.lineTo(x1, 0); s.lineTo(x1 - wid * 0.25, wid / 2);
+      const teeth = 6; for (let i = 0; i < teeth; i++) { const xa = x1 - wid * 0.25 - (i + 0.5) * ((x1 - wid * 0.25 - x0) / teeth); s.lineTo(xa + wid * 0.25, wid / 2); s.lineTo(xa, wid * 0.12); }
+      s.lineTo(x0, wid / 2); s.lineTo(x0, -wid / 2);
+      add(extrude(s, th, th * 0.25), m());
+      const head = add(new THREE.CylinderGeometry(wid * 0.9, wid * 0.9, th * 1.6, 48), m(), -len / 2 + wid * 0.9, 0, 0);
+      add(new THREE.CylinderGeometry(wid * 0.35, wid * 0.35, th * 1.7, 32), material('plastic', '#18181a'), head.position.x, 0, 0);
+      break;
+    }
+    case 'cylinder': add(new THREE.CylinderGeometry(w / 2, (p.bottomScale ?? 1) * w / 2, sz[1] ?? w, 64), m()); break;
+    case 'cone': add(new THREE.ConeGeometry(w / 2, sz[1] ?? w, 64), m()); break;
+    case 'sphere': add(new THREE.SphereGeometry(w / 2, 64, 32), m()); break;
+    case 'ring': case 'torus': { const tor = add(new THREE.TorusGeometry(w / 2, (sz[1] ?? 0.1 * k) / 2, 24, 96), m()); tor.rotation.x = Math.PI / 2; break; }
+    case 'spring': {
+      const turns = p.turns || 8, len = sz[1] ?? 1 * k, r = w / 2;
+      const curve = new THREE.Curve(); curve.getPoint = (u, out = new THREE.Vector3()) => out.set(Math.cos(u * turns * Math.PI * 2) * r, (u - 0.5) * len, Math.sin(u * turns * Math.PI * 2) * r);
+      const sp = add(new THREE.TubeGeometry(curve, turns * 40, (p.wire ?? 0.03) * k, 10, false), m());
+      if (p.horizontal !== false) sp.rotation.z = Math.PI / 2;
+      break;
+    }
+    case 'screen': {
+      add(slabGeo(w, h, d, Math.min(w, d) * (p.radius ?? 0.12)), m());
+      const tex = canvasTex(1024, Math.round(1024 * d / w), (c, cw, ch) => {
+        const gr = c.createLinearGradient(0, 0, cw, ch); gr.addColorStop(0, p.screen?.[0] || '#2b6cff'); gr.addColorStop(1, p.screen?.[1] || '#9b4dff');
+        c.fillStyle = gr; c.beginPath(); c.roundRect(0, 0, cw, ch, 40); c.fill();
+        if (p.text) { c.fillStyle = '#fff'; c.font = '800 120px Inter'; c.textAlign = 'center'; c.fillText(p.text, cw / 2, ch / 2 + 40); }
+      });
+      g.add(topPlane(w * 0.92, d * 0.9, tex, h / 2 + 0.003, { emissive: new THREE.Color('#ffffff'), emissiveMap: tex, emissiveIntensity: 0.9, roughness: 0.15 }));
+      break;
+    }
+    case 'lens': {
+      add(new THREE.CylinderGeometry(w / 2, w / 2, h, 64), material('metal', '#2a2a2e'));
+      add(new THREE.SphereGeometry(w * 0.4, 48, 24, 0, Math.PI * 2, 0, Math.PI / 2), material('glass', '#1a2a4a', { opacity: 0.85, transparent: true }), 0, h / 2 - w * 0.05, 0).scale.y = 0.4;
+      break;
+    }
+    case 'group': {
+      (p.children || []).forEach(ch => { const sub = buildPart(ch, k); const o = ch.offset || [0, 0, 0]; sub.position.set(o[0] * k, o[1] * k, o[2] * k); g.add(sub); });
+      break;
+    }
+    default: // 'slab' / 'box'
+      add(slabGeo(w, h, d, p.radius !== undefined ? p.radius * k : Math.min(w, d) * 0.12, p.holes || []), m());
+  }
+  if (p.led) {
+    const led = add(new THREE.SphereGeometry(0.035 * k, 16, 12), new THREE.MeshBasicMaterial({ color: p.led.color || '#ff3b30' }), (p.led.x || 0) * w, h / 2, -(p.led.z || 0) * d);
+    const glow = new THREE.Sprite(new THREE.SpriteMaterial({ map: canvasTex(128, 128, (c) => { const gr = c.createRadialGradient(64, 64, 0, 64, 64, 64); gr.addColorStop(0, p.led.color || '#ff3b30'); gr.addColorStop(1, 'rgba(0,0,0,0)'); c.fillStyle = gr; c.fillRect(0, 0, 128, 128); }), transparent: true, depthWrite: false, blending: THREE.AdditiveBlending }));
+    glow.scale.setScalar(0.3 * k); glow.position.copy(led.position); g.add(glow);
+  }
+  if (p.rotation) g.rotation.set(...p.rotation.map(a => a * Math.PI / 180));
+  return g;
+}
+
+// ---------- build the stack ----------
+const maxW = Math.max(...parts.map(p => (p.size || [1.6])[0]), 0.01);
+const K = 2.2 / maxW; // normalise so the widest part is 2.2 units
+const root = new THREE.Group(); scene.add(root);
+const thick = parts.map(p => { const s = p.size || [1, 0.2]; if (['coin', 'disc', 'capsule', 'cylinder', 'sphere', 'cone', 'spring'].includes(p.shape)) return Math.min((s[0]) * K, 0.5); return (s[1] ?? 0.2) * K; });
+const items = parts.map((p, i) => { const grp = buildPart(p, K); const holder = new THREE.Group(); holder.add(grp); root.add(holder); return { p, holder }; });
+const assembledH = thick.reduce((a, b) => a + b, 0) * 0.42;
+const baseYawDeg = (S.yaw ?? -28), elevDeg = (S.elevation ?? 42);
+const footprint = Math.max(...parts.map(p => { const sz = (p.size || [1.6, 0.2, 0.9]); const w = sz[0] * K, d = (['coin', 'disc', 'cylinder', 'sphere', 'cone', 'ring', 'torus', 'lens'].includes(p.shape) ? sz[0] : (p.shape === 'capsule' ? sz[0] : (sz[2] ?? sz[0]))) * K; const ya = Math.abs(baseYawDeg) * Math.PI / 180; return Math.abs(w * Math.sin(ya)) + Math.abs(d * Math.cos(ya)); }));
+const gap = S.gap || Math.max(0.95, 0.42 * footprint * Math.tan(elevDeg * Math.PI / 180) + 0.3);
+items.forEach((it, i) => {
+  it.yA = assembledH / 2 - assembledH * (N === 1 ? 0.5 : i / (N - 1));
+  it.yE = ((N - 1) / 2 - i) * gap;
+  it.x = (it.p.offset?.[0] || 0) * K; it.z = (it.p.offset?.[1] || 0) * K;
+});
+const baseYaw = baseYawDeg * Math.PI / 180, elev = elevDeg * Math.PI / 180;
+
+function setState(t) {
+  const intro = L.ep(t, tObj, 1.6, 'outQuint');
+  root.rotation.y = baseYaw - (1 - intro) * 1.4 + 0.07 * Math.sin(t * 0.7) * L.prog(t, tExplode, 2);
+  const sc = 0.6 + 0.4 * L.ep(t, tObj, 1.0, 'outBack');
+  root.scale.setScalar(sc);
+  items.forEach((it, i) => {
+    const pe = L.prog(t, tExplode + i * explodeStagger, explodeDur);
+    const e = L.lerp(L.ease.outQuint(pe), L.ease.outBack(pe), 0.35);
+    const bob = 0.03 * Math.sin(t * 1.4 + i) * L.prog(t, tExplode + 1, 1);
+    it.holder.position.set(it.x * e, L.lerp(it.yA, it.yE, e) + bob, it.z * e);
+  });
+  // camera: close and centred while assembled, framed with room for labels once exploded
+  const e = L.ep(t, tExplode - 0.35, explodeDur * 0.9, 'inOut');
+  const D = L.lerp(CAM.dA, CAM.dE, e);
+  camera.position.set(0, Math.sin(elev) * D, Math.cos(elev) * D);
+  camera.lookAt(0, 0, 0);
+  camera.setViewOffset(W, H, L.lerp(CAM.oxA, CAM.ox, e), L.lerp(CAM.oyA, CAM.oy, e), W, H);
+  camera.updateMatrixWorld(); root.updateMatrixWorld(true);
+}
+
+// measure the exploded framing once
+const CAM = { dA: 9, dE: 14, ox: 0, oy: 0, oxA: 0, oyA: 0 };
+const v3 = new THREE.Vector3(), box = new THREE.Box3();
+function project(v) { v3.copy(v).project(camera); return [(v3.x + 1) / 2 * W, (1 - v3.y) / 2 * H]; }
+function screenBox(obj) {
+  box.setFromObject(obj);
+  let x0 = 1e9, x1 = -1e9, y0 = 1e9, y1 = -1e9;
+  for (let i = 0; i < 8; i++) { const c = new THREE.Vector3(i & 1 ? box.max.x : box.min.x, i & 2 ? box.max.y : box.min.y, i & 4 ? box.max.z : box.min.z); const [x, y] = project(c); x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); }
+  return { x0, x1, y0, y1 };
+}
+// half layout: smaller labels, closer rows, so up to 8 parts fit in 960 px
+const NAME_PX = HALF ? (N > 6 ? 38 : 44) : 48, NOTE_PX = HALF ? (N > 6 ? 22 : 25) : 28;
+const ROW_GAP = HALF ? Math.max(84, Math.min(124, (H - 110) / Math.max(1, N))) : 124;
+function labelWidth() {
+  let m = 0;
+  parts.forEach(p => {
+    ctx.font = `800 ${NAME_PX}px Inter`; ctx.letterSpacing = '-1px'; m = Math.max(m, ctx.measureText(p.name || '').width);
+    ctx.font = `500 ${NOTE_PX}px "JetBrains Mono"`; ctx.letterSpacing = '2px'; m = Math.max(m, ctx.measureText(p.note || '').width);
+  });
+  ctx.letterSpacing = '0px';
+  return m;
+}
+function fit() {
+  const LW = labelWidth();
+  const targetH = S.stackHeight || (HALF ? Math.min(H - 120, 120 * N + 60) : Math.min(1120, 170 * N + 80));
+  const availW = W - 40 - 50 - LW - 40;
+  for (let pass = 0; pass < 4; pass++) {
+    setState(DURATION);
+    const b = screenBox(root);
+    CAM.dE *= Math.max((b.y1 - b.y0) / targetH, (b.x1 - b.x0) / availW);
+  }
+  setState(DURATION);
+  let b = screenBox(root);
+  const w = b.x1 - b.x0;
+  const left = Math.max(36, (W - (w + 50 + LW)) / 2);
+  CAM.ox += (b.x0 + b.x1) / 2 - (left + w / 2);
+  CAM.oy += (b.y0 + b.y1) / 2 - (HALF ? H / 2 : 1080);
+  // assembled view: centred, about 70% of the width
+  CAM.dA = CAM.dE; CAM.oxA = 0; CAM.oyA = 0;
+  const tA = tExplode - 0.45;
+  for (let pass = 0; pass < 3; pass++) {
+    setState(tA); b = screenBox(root);
+    CAM.dA *= Math.max((b.x1 - b.x0) / (W * (HALF ? 0.6 : 0.7)), (b.y1 - b.y0) / (H * (HALF ? 0.5 : 0.36)));
+  }
+  setState(tA); b = screenBox(root);
+  CAM.oxA += (b.x0 + b.x1) / 2 - W / 2; CAM.oyA += (b.y0 + b.y1) / 2 - (HALF ? H * 0.6 : 1060);
+}
+
+// ---------- 2D overlay ----------
+let LABELS = null;
+function computeLabels() {
+  setState(DURATION);
+  const rows = items.map((it, i) => { const b = screenBox(it.holder); return { i, cy: (b.y0 + b.y1) / 2, right: b.x1 }; });
+  const maxLW = labelWidth();
+  const colX = Math.min(Math.max(...rows.map(r => r.right)) + 50, W - maxLW - 44);
+  let lastY = -1e9;
+  rows.forEach(r => { r.ly = Math.max(r.cy, lastY + ROW_GAP); lastY = r.ly; });
+  // if pushed too low, shift the whole column up
+  const overflow = lastY - (HALF ? H - 56 - NOTE_PX : H - 300);
+  if (overflow > 0) rows.forEach(r => r.ly -= overflow);
+  return { rows, colX };
+}
+function drawUI(t) {
+  ctx.clearRect(0, 0, W, H);
+  // title
+  ctx.fillStyle = T.text; ctx.textAlign = 'center'; ctx.letterSpacing = '-4px';
+  if (HALF) {
+    // half: one line above the assembled object; it leaves when the object comes apart (the labels need the room)
+    const one = String(S.title || '').replace(/\n/g, ' ');
+    const size = L.fitFont(ctx, one, 900, 'Inter', 84, W - 120, 1, 44);
+    ctx.save(); ctx.letterSpacing = '-3px'; ctx.globalAlpha = 1 - L.ep(t, tExplode - 0.35, 0.5, 'inOut');
+    if (ctx.globalAlpha > 0.01) L.riseWords(ctx, [one], W / 2, 70 + size * 0.8, size, t, 0.1, { stagger: 0.08, dur: 0.6, rise: 40 });
+    ctx.restore();
+  } else {
+  const size = L.fitFont(ctx, S.title, 900, 'Inter', 118, W - 140, 2, 60);
+  const lines = String(S.title).includes('\n') ? String(S.title).split('\n') : L.wrap(ctx, S.title, W - 140);
+  L.riseWords(ctx, lines, W / 2, 250 + size * 0.8, size * 1.0, t, 0.1, { stagger: 0.08, dur: 0.6, rise: 46 });
+  }
+  ctx.letterSpacing = '0px';
+  if (!LABELS) return;
+  items.forEach((it, i) => {
+    const r = LABELS.rows[i];
+    const k = L.prog(t, tLabels + i * labelStagger, 0.6);
+    if (k <= 0) return;
+    const b = screenBox(it.holder);
+    const ax = b.x1 - Math.min(40, (b.x1 - b.x0) * 0.08), ay = (b.y0 + b.y1) / 2;
+    const ex = LABELS.colX - 22, ey = r.ly - 14;
+    const kl = L.ease.outQuint(L.clamp(k * 1.6));
+    ctx.strokeStyle = T.line; ctx.lineWidth = 2.5;
+    ctx.beginPath(); ctx.moveTo(ax, ay);
+    const bend = Math.abs(ey - ay) > 4 ? ax + Math.min(60, (ex - ax) * 0.35) : null;
+    if (bend) { const p1 = [bend, ey]; const tot = Math.hypot(p1[0] - ax, p1[1] - ay) + (ex - p1[0]); let rem = tot * kl; const s1 = Math.hypot(p1[0] - ax, p1[1] - ay);
+      if (rem <= s1) ctx.lineTo(ax + (p1[0] - ax) * rem / s1, ay + (p1[1] - ay) * rem / s1); else { ctx.lineTo(p1[0], p1[1]); ctx.lineTo(p1[0] + (rem - s1), ey); } }
+    else ctx.lineTo(L.lerp(ax, ex, kl), ay);
+    ctx.stroke();
+    ctx.beginPath(); ctx.arc(ax, ay, 7 * L.ease.outBack(L.clamp(k * 2)), 0, Math.PI * 2); ctx.fillStyle = T.dot; ctx.fill();
+    const kt = L.ease.outQuint(L.clamp((k - 0.25) / 0.75));
+    ctx.globalAlpha = kt; ctx.textAlign = 'left';
+    ctx.fillStyle = T.text; ctx.font = `800 ${NAME_PX}px Inter`; ctx.letterSpacing = '-1px';
+    ctx.fillText(it.p.name || '', LABELS.colX + (1 - kt) * 30, r.ly);
+    ctx.letterSpacing = '2px'; ctx.fillStyle = T.note; ctx.font = `500 ${NOTE_PX}px "JetBrains Mono"`;
+    if (it.p.note) ctx.fillText(it.p.note, LABELS.colX + (1 - kt) * 30, r.ly + Math.round(NAME_PX * 0.92));
+    ctx.letterSpacing = '0px'; ctx.globalAlpha = 1;
+  });
+}
+
+window.renderFrame = (t) => {
+  setState(t);
+  renderer.render(scene, camera);
+  drawUI(t);
+};
+
+(async () => {
+  await L.loadFonts(['500 40px Inter', '800 40px Inter', '900 40px Inter', '500 28px "JetBrains Mono"']);
+  fit();
+  LABELS = computeLabels();
+  window.renderFrame(0);
+  L.autoplay(DURATION);
+  resolveReady({ width: W, height: H, duration: DURATION, fps: S.fps || 30 });
+})();
+</script>
+</body>
+</html>

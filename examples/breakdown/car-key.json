@@ -1,0 +1,100 @@
+{
+  "title": "Inside a\ncar key",
+  "theme": "dark",
+  "parts": [
+    {
+      "name": "Buttons",
+      "note": "RUBBER KEYPAD",
+      "shape": "keypad",
+      "size": [
+        1.6,
+        0.22,
+        0.62
+      ],
+      "buttons": 3,
+      "icons": [
+        "car",
+        "unlock",
+        "lock"
+      ],
+      "material": "rubber",
+      "color": "#2b2b30"
+    },
+    {
+      "name": "Top shell",
+      "note": "HARD PLASTIC CASE",
+      "shape": "shell",
+      "size": [
+        1.9,
+        0.2,
+        0.95
+      ],
+      "holeRow": 3,
+      "material": "plastic",
+      "color": "#141416",
+      "led": {
+        "x": 0.4,
+        "z": -0.05,
+        "color": "#ff3b30"
+      }
+    },
+    {
+      "name": "Transponder chip",
+      "note": "LETS THE ENGINE START",
+      "shape": "capsule",
+      "size": [
+        0.32,
+        1.25
+      ],
+      "material": "frosted",
+      "inner": "coil"
+    },
+    {
+      "name": "Circuit board",
+      "note": "RADIO + ANTENNA",
+      "shape": "board",
+      "size": [
+        1.6,
+        0.06,
+        0.82
+      ],
+      "chips": 3,
+      "material": "pcb"
+    },
+    {
+      "name": "Coin battery",
+      "note": "CR2032, 3 V",
+      "shape": "coin",
+      "size": [
+        0.72,
+        0.1
+      ],
+      "text": "CR2032\n3V",
+      "material": "metal"
+    },
+    {
+      "name": "Metal blade",
+      "note": "FLIPS OUT",
+      "shape": "blade",
+      "size": [
+        1.8,
+        0.07,
+        0.24
+      ],
+      "material": "steel"
+    },
+    {
+      "name": "Bottom shell",
+      "note": "BATTERY COVER",
+      "shape": "shell",
+      "size": [
+        1.9,
+        0.22,
+        0.95
+      ],
+      "recess": 0.3,
+      "material": "plastic",
+      "color": "#141416"
+    }
+  ]
+}

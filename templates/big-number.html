@@ -1,0 +1,295 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<link rel="stylesheet" href="../engine/fonts.css">
+<style>html,body{margin:0;background:#fff;overflow:hidden}</style>
+<script src="../engine/lib.js"></script>
+</head>
+<body>
+<script>
+/* big-number — clean big-number infographic reel. Reads window.SPEC (see docs/big-number.md). */
+const DEFAULT_SPEC = {
+  theme: "paper",
+  beats: [{
+    title: "Walk around Earth", kicker: "it takes about",
+    value: 50, unit: "million steps",
+    visual: "globe", dots: 50, legend: "= 1 million steps",
+    bar: { value: 40075, max: 40075, start: "0 km", end: "40,075 km", suffix: " km" }
+  }]
+};
+const S = Object.assign({}, DEFAULT_SPEC, window.SPEC || {});
+const HALF = S.layout === 'half' || (S.height > 0 && S.height <= 1100);   // the top half of a split-screen reel
+const W = S.width || 1080, H = S.height || (HALF ? 960 : 1920);
+const THEMES = {
+  paper: { bg0: '#ffffff', bg1: '#f1f1f3', text: '#0b0b0c', sub: '#8a8a90', dot: '#0b0b0c', dotOff: '#cfcfd4',
+    head0: '#1b46d6', head1: '#6c97ff', sphere0: '#ffffff', sphere1: '#d4d4d9', sphereLine: 'rgba(0,0,0,0.13)',
+    pill: '#0b0b0c', pillText: '#ffffff', pillSub: '#e8e8ea', track: 'rgba(255,255,255,0.28)' },
+  ink: { bg0: '#17171a', bg1: '#060607', text: '#ffffff', sub: '#9a9aa2', dot: '#ffffff', dotOff: '#3a3a40',
+    head0: '#3d6bff', head1: '#9ab8ff', sphere0: '#3a3a40', sphere1: '#141416', sphereLine: 'rgba(255,255,255,0.14)',
+    pill: '#ffffff', pillText: '#0b0b0c', pillSub: '#2a2a2e', track: 'rgba(0,0,0,0.2)' },
+  sand: { bg0: '#fbf6ec', bg1: '#efe5d3', text: '#1d1a14', sub: '#8f8574', dot: '#1d1a14', dotOff: '#d6cbb7',
+    head0: '#e0531f', head1: '#ffa36b', sphere0: '#fffaf0', sphere1: '#ddd0b8', sphereLine: 'rgba(60,40,0,0.14)',
+    pill: '#1d1a14', pillText: '#fbf6ec', pillSub: '#efe5d3', track: 'rgba(255,255,255,0.28)' }
+};
+const T = Object.assign({}, THEMES[S.theme] || THEMES.paper, S.colors || {});
+const beats = (S.beats && S.beats.length ? S.beats : [S]).map(b => Object.assign({ visual: 'globe', dots: 0 }, b));
+const BEAT = S.beatDuration || 5.6, TRANS = 0.55;
+const DURATION = S.duration || (beats.length * BEAT + 0.6);
+const ctx = L.setupCanvas(W, H);
+
+// Odometer: digits roll like a mechanical counter. Integers only; grouping separators keep their place.
+function odometer(value, finalValue, cx, baseline, size, color, sep) {
+  ctx.font = `900 ${size}px Inter`; ctx.letterSpacing = '0px';
+  const finalStr = L.group(Math.round(finalValue), sep);
+  const digitW = ctx.measureText('0').width * 0.98;
+  const chars = finalStr.split('');
+  const widths = chars.map(c => /\d/.test(c) ? digitW : ctx.measureText(c).width);
+  const totalW = widths.reduce((a, b) => a + b, 0) - size * 0.04 * (chars.length - 1);
+  const nDigits = chars.filter(c => /\d/.test(c)).length;
+  // width of leading slots that are still blank, so the visible digits stay centred
+  let hiddenW = 0;
+  { let d = nDigits - 1;
+    chars.forEach((c, i) => {
+      const w = widths[i] - size * 0.04;
+      if (!/\d/.test(c)) { if (value < Math.pow(10, d + 1)) hiddenW += w; return; }
+      const p = Math.pow(10, d);
+      if (d > 0 && value < p) {
+        const rollIn = L.ease.inOut(L.clamp(value - (p - 1)));
+        hiddenW += w * (1 - rollIn);
+      }
+      d--;
+    });
+  }
+  let x = cx - (totalW + hiddenW) / 2;
+  let di = nDigits - 1; // power of ten of this digit
+  const lineH = size * 1.0;
+  ctx.save();
+  ctx.beginPath(); ctx.rect(cx - totalW * 1.5, baseline - size * 0.75, totalW * 3, size * 0.77); ctx.clip();
+  ctx.fillStyle = color; ctx.textAlign = 'center';
+  chars.forEach((c, i) => {
+    const w = widths[i];
+    if (!/\d/.test(c)) {
+      if (value >= Math.pow(10, di + 1)) ctx.fillText(c, x + w / 2, baseline);
+    } else {
+      const p = Math.pow(10, di);
+      const whole = Math.floor(value / p);
+      const lower = value - whole * p; // remainder below this digit
+      let frac = di === 0 ? value - Math.floor(value) : L.clamp(lower - (p - 1));
+      frac = L.ease.inOut(frac);
+      const d = whole % 10;
+      const cur = (whole === 0 && di > 0) ? '' : String(d);
+      const next = String((d + 1) % 10);
+      const showNext = !(whole === 0 && di > 0) || frac > 0;
+      ctx.fillText(cur, x + w / 2, baseline - frac * lineH);
+      if (frac > 0 && showNext) ctx.fillText(next, x + w / 2, baseline + (1 - frac) * lineH);
+      di--;
+    }
+    x += w - size * 0.04;
+  });
+  ctx.restore();
+}
+
+function sphere(cx, cy, R, t, k) {
+  if (k <= 0) return;
+  ctx.save();
+  ctx.globalAlpha = k;
+  ctx.translate(cx, cy); ctx.scale(0.85 + 0.15 * k, 0.85 + 0.15 * k); ctx.translate(-cx, -cy);
+  ctx.shadowColor = 'rgba(0,0,0,0.18)'; ctx.shadowBlur = 60; ctx.shadowOffsetY = 26;
+  const g = ctx.createRadialGradient(cx - R * 0.35, cy - R * 0.4, R * 0.1, cx, cy, R * 1.05);
+  g.addColorStop(0, T.sphere0); g.addColorStop(1, T.sphere1);
+  ctx.beginPath(); ctx.arc(cx, cy, R, 0, Math.PI * 2); ctx.fillStyle = g; ctx.fill();
+  ctx.shadowColor = 'transparent';
+  // wireframe lines (orthographic projection, slowly rotating)
+  const yaw = t * 0.25, pitch = -0.32;
+  const proj = (lat, lon) => {
+    let x = Math.cos(lat) * Math.sin(lon + yaw), y = Math.sin(lat), z = Math.cos(lat) * Math.cos(lon + yaw);
+    const y2 = y * Math.cos(pitch) - z * Math.sin(pitch), z2 = y * Math.sin(pitch) + z * Math.cos(pitch);
+    return [cx + x * R, cy - y2 * R, z2];
+  };
+  ctx.lineWidth = 2.2; ctx.strokeStyle = T.sphereLine;
+  const drawLine = (fn, n) => {
+    let prev = null;
+    for (let i = 0; i <= n; i++) {
+      const p = fn(i / n);
+      if (prev && p[2] > 0 && prev[2] > 0) { ctx.beginPath(); ctx.moveTo(prev[0], prev[1]); ctx.lineTo(p[0], p[1]); ctx.stroke(); }
+      prev = p;
+    }
+  };
+  for (let lat = -60; lat <= 60; lat += 30) drawLine(u => proj(lat * Math.PI / 180, u * Math.PI * 2), 90);
+  for (let lon = 0; lon < 180; lon += 30) drawLine(u => proj((u - 0.5) * Math.PI, lon * Math.PI / 180), 60), drawLine(u => proj((u - 0.5) * Math.PI, (lon + 180) * Math.PI / 180), 60);
+  // rim light
+  ctx.beginPath(); ctx.arc(cx, cy, R - 1, 0, Math.PI * 2); ctx.lineWidth = 2; ctx.strokeStyle = 'rgba(255,255,255,0.6)'; ctx.stroke();
+  ctx.restore();
+}
+
+function circleVisual(cx, cy, R, k, b) {
+  if (k <= 0) return;
+  ctx.save(); ctx.globalAlpha = k;
+  ctx.translate(cx, cy); ctx.scale(0.85 + 0.15 * k, 0.85 + 0.15 * k); ctx.translate(-cx, -cy);
+  if (b.visual === 'circle') {
+    ctx.beginPath(); ctx.arc(cx, cy, R, 0, Math.PI * 2); ctx.lineWidth = 3; ctx.strokeStyle = T.dotOff; ctx.stroke();
+  }
+  if (b.emoji) {
+    ctx.font = `${Math.round(R * 1.15)}px "Noto Color Emoji"`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(b.emoji, cx, cy + R * 0.06); ctx.textBaseline = 'alphabetic';
+  } else if (b.centerText) {
+    ctx.font = `800 ${Math.round(R * 0.36)}px Inter`; ctx.fillStyle = T.text; ctx.textAlign = 'center';
+    ctx.fillText(b.centerText, cx, cy + R * 0.12);
+  }
+  ctx.restore();
+}
+
+function dotRing(cx, cy, R, n, frac, t, kIn) {
+  if (n <= 0 || kIn <= 0) return;
+  const filled = frac * n;
+  const headLen = Math.max(3, Math.round(n * 0.1));
+  for (let i = 0; i < n; i++) {
+    const a = -Math.PI / 2 + (i / n) * Math.PI * 2;
+    const x = cx + Math.cos(a) * R, y = cy + Math.sin(a) * R;
+    const appear = L.ep(kIn, i / n * 0.6, 0.4);
+    if (appear <= 0) continue;
+    const r = 10.5 * appear;
+    ctx.globalAlpha = appear;
+    if (i < Math.floor(filled)) {
+      const fromHead = Math.floor(filled) - 1 - i;
+      if (fromHead < headLen && frac < 0.999) {
+        const g = 1 - fromHead / headLen;
+        ctx.fillStyle = g > 0.5 ? T.head1 : T.head0;
+      } else ctx.fillStyle = T.dot;
+      ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill();
+    } else {
+      ctx.beginPath(); ctx.arc(x, y, r * 0.8, 0, Math.PI * 2); ctx.lineWidth = 2.2; ctx.strokeStyle = T.dotOff; ctx.stroke();
+    }
+  }
+  ctx.globalAlpha = 1;
+  // marker tick at the moving head
+  if (frac > 0.01 && frac < 0.999) {
+    const a = -Math.PI / 2 + frac * Math.PI * 2;
+    ctx.save(); ctx.translate(cx + Math.cos(a) * R, cy + Math.sin(a) * R); ctx.rotate(a);
+    ctx.strokeStyle = T.head0; ctx.lineWidth = 5; ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.moveTo(-22, 0); ctx.lineTo(22, 0); ctx.stroke(); ctx.restore();
+  }
+}
+
+function pill(b, y, frac, k, sc = 1) {
+  if (!b.bar || k <= 0) return;
+  const bar = b.bar;
+  const pw = 820, ph = 168, px = (W - pw) / 2;
+  ctx.save(); ctx.globalAlpha = k; ctx.translate(0, (1 - k) * 60);
+  if (sc !== 1) { ctx.translate(W / 2, y); ctx.scale(sc, sc); ctx.translate(-W / 2, -y); }
+  ctx.shadowColor = 'rgba(0,0,0,0.22)'; ctx.shadowBlur = 40; ctx.shadowOffsetY = 16;
+  L.roundRect(ctx, px, y, pw, ph, ph / 2); ctx.fillStyle = T.pill; ctx.fill(); ctx.shadowColor = 'transparent';
+  const max = bar.max ?? bar.value;
+  const cur = (bar.value ?? max) * frac;
+  ctx.fillStyle = T.pillText; ctx.textAlign = 'center';
+  ctx.font = '800 60px Inter';
+  ctx.fillText(L.fmt(cur, bar.format || 'grouped', { prefix: bar.prefix || '', suffix: bar.suffix || '', decimals: bar.decimals }), W / 2, y + 74);
+  // track
+  ctx.font = '700 30px Inter';
+  const sw = ctx.measureText(bar.start || '').width, ew = ctx.measureText(bar.end || '').width;
+  const tx0 = px + 70 + sw + 28, tx1 = px + pw - 70 - ew - 28, ty = y + 120;
+  ctx.textAlign = 'left'; ctx.fillStyle = T.pillSub; ctx.fillText(bar.start || '', px + 70, ty + 10);
+  ctx.textAlign = 'right'; ctx.fillText(bar.end || '', px + pw - 70, ty + 10);
+  ctx.lineCap = 'round'; ctx.lineWidth = 6;
+  ctx.strokeStyle = T.track; ctx.beginPath(); ctx.moveTo(tx0, ty); ctx.lineTo(tx1, ty); ctx.stroke();
+  const kx = L.lerp(tx0, tx1, L.clamp(cur / max));
+  ctx.strokeStyle = T.pillText; ctx.beginPath(); ctx.moveTo(tx0, ty); ctx.lineTo(kx, ty); ctx.stroke();
+  ctx.beginPath(); ctx.arc(kx, ty, 14, 0, Math.PI * 2); ctx.fillStyle = T.pillText; ctx.fill();
+  ctx.restore();
+}
+
+const LO = { title: HALF ? 122 : 330 };
+function drawBeat(b, lt, alpha, dy) {
+  if (alpha <= 0) return;
+  ctx.save(); ctx.globalAlpha = alpha; ctx.translate(0, dy);
+  const countStart = 0.55, countDur = Math.min(3.2, BEAT - 1.6);
+  const frac = L.ease.inOut(L.prog(lt, countStart, countDur));
+  // title
+  ctx.fillStyle = T.text; ctx.textAlign = 'center';
+  ctx.letterSpacing = '-3px';
+  const ts = L.fitFont(ctx, b.title || '', 900, 'Inter', HALF ? 76 : 100, W - 120, 1, HALF ? 40 : 50);
+  const kT = L.ep(lt, 0, 0.55, 'outQuint');
+  ctx.globalAlpha = alpha * kT; ctx.fillText(b.title || '', W / 2, LO.title + (1 - kT) * 40);
+  ctx.letterSpacing = '0px';
+  if (b.kicker) {
+    ctx.font = `600 ${HALF ? 34 : 40}px Inter`; ctx.fillStyle = T.sub;
+    const k = L.ep(lt, 0.15, 0.5); ctx.globalAlpha = alpha * k; ctx.fillText(b.kicker, W / 2, LO.title + (HALF ? 52 : 64));
+  }
+  // big number
+  const kN = L.ep(lt, 0.25, 0.5);
+  ctx.globalAlpha = alpha * kN;
+  const val = b.value * frac;
+  let big = b.numberSize || (String(Math.round(b.value)).length <= 2 ? 330 : String(Math.round(b.value)).length <= 4 ? 250 : 190);
+  const hasVisual = b.visual !== 'none' || (b.dots || 0) > 0;
+  const NX = HALF && hasVisual ? 300 : W / 2;          // half: the number on the left, the globe on the right
+  if (HALF) {
+    big = Math.round(big * 0.66);
+    const shown = (b.prefix || '') + (b.decimals ? Number(b.value).toFixed(b.decimals) : L.group(Math.round(b.value), b.separator || ',')) + (b.suffix || '');
+    const room = hasVisual ? 500 : W - 160;
+    ctx.font = `900 ${big}px Inter`;
+    while (big > 60 && ctx.measureText(shown).width > room) { big -= 4; ctx.font = `900 ${big}px Inter`; }
+  }
+  const numBase = HALF ? (hasVisual ? 470 : 430) + big * 0.36 : 400 + big * 0.86;
+  if (b.decimals) {
+    ctx.font = `900 ${big}px Inter`; ctx.letterSpacing = `-${big * 0.04}px`; ctx.fillStyle = T.text;
+    ctx.fillText((b.prefix || '') + val.toFixed(b.decimals) + (b.suffix || ''), NX, numBase); ctx.letterSpacing = '0px';
+  } else {
+    if (b.prefix || b.suffix) {
+      ctx.font = `900 ${big}px Inter`; ctx.letterSpacing = `-${big * 0.04}px`; ctx.fillStyle = T.text;
+      ctx.fillText((b.prefix || '') + L.group(val) + (b.suffix || ''), NX, numBase); ctx.letterSpacing = '0px';
+    } else odometer(val, b.value, NX, numBase, big, T.text, b.separator || ',');
+  }
+  if (b.unit) {
+    L.fitFont(ctx, b.unit, 800, 'Inter', HALF ? 46 : 58, HALF && hasVisual ? 500 : W - 120, 1, 26); ctx.letterSpacing = '-1.5px'; ctx.fillStyle = T.text;
+    const k = L.ep(lt, 0.45, 0.5); ctx.globalAlpha = alpha * k;
+    ctx.fillText(b.unit, NX, numBase + (HALF ? 68 : 92)); ctx.letterSpacing = '0px';
+  }
+  ctx.globalAlpha = alpha;
+  // visual + dots
+  const VX = HALF ? 790 : W / 2, cy = HALF ? 452 : numBase + 92 + 340, R = HALF ? 158 : 230, ring = HALF ? 48 : 62;
+  const kV = L.ep(lt, 0.35, 0.8, 'outBack');
+  if (b.visual === 'globe') sphere(VX, cy, R, lt + 3, L.clamp(kV));
+  else if (b.visual !== 'none') circleVisual(VX, cy, R, L.clamp(kV), b);
+  const nDots = Math.min(64, b.dots || 0);
+  dotRing(VX, cy, R + ring, nDots, frac, lt, L.prog(lt, 0.35, 0.9));
+  let below = HALF ? 712 : cy + R + 62 + 60;
+  if (b.legend) {
+    const k = L.ep(lt, 0.9, 0.5); ctx.globalAlpha = alpha * k;
+    const LX = HALF && hasVisual ? VX : W / 2;
+    L.fitFont(ctx, b.legend, 600, 'Inter', HALF ? 28 : 34, HALF ? 420 : W - 160, 1, 20); const lw = ctx.measureText(b.legend).width;
+    ctx.beginPath(); ctx.arc(LX - lw / 2 - 14, below - (HALF ? 10 : 12), HALF ? 9 : 11, 0, Math.PI * 2); ctx.fillStyle = T.dot; ctx.fill();
+    ctx.fillStyle = T.sub; ctx.textAlign = 'center'; ctx.fillText(b.legend, LX + 14, below);
+    below += 40;
+  }
+  ctx.globalAlpha = alpha;
+  if (HALF) below = 744;   // (the reel's captions sit on the bottom edge of the top half: nothing important below ~900)
+  pill(b, below, frac, L.ep(lt, 0.7, 0.6, 'outQuint'), HALF ? 0.74 : 1);
+  if (b.source) { ctx.font = `500 ${HALF ? 22 : 26}px Inter`; ctx.fillStyle = T.sub; ctx.textAlign = 'center'; ctx.globalAlpha = alpha * L.ep(lt, 1.2, 0.5); ctx.fillText(b.source, W / 2, HALF ? 898 : below + 230); }
+  ctx.restore();
+}
+
+window.renderFrame = (t) => {
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  const g = ctx.createLinearGradient(0, 0, 0, H); g.addColorStop(0, T.bg0); g.addColorStop(1, T.bg1);
+  ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+  beats.forEach((b, i) => {
+    const start = i * BEAT, lt = t - start;
+    if (lt < -TRANS || (i < beats.length - 1 && lt > BEAT + TRANS)) return;
+    let alpha = 1, dy = 0;
+    if (i > 0 && lt < 0.0) return;
+    if (i < beats.length - 1 && lt > BEAT - TRANS) { const k = L.ep(lt, BEAT - TRANS, TRANS, 'inOut'); alpha = 1 - k; dy = -120 * k; }
+    drawBeat(b, lt, alpha, dy);
+  });
+};
+
+window.sceneReady = (async () => {
+  await L.loadFonts(['500 40px Inter', '600 40px Inter', '700 40px Inter', '800 40px Inter', '900 40px Inter']);
+  if (beats.some(b => b.emoji)) await document.fonts.load('100px "Noto Color Emoji"', beats.map(b => b.emoji || '').join('')).catch(() => null);
+  window.renderFrame(0);
+  L.autoplay(DURATION);
+  return { width: W, height: H, duration: DURATION, fps: S.fps || 30 };
+})();
+</script>
+</body>
+</html>

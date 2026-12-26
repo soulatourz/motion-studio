@@ -1,0 +1,9 @@
+{
+  "from": "Home",
+  "to": "The Office",
+  "distance": "3.2 km",
+  "time": "9 min",
+  "mode": "drive",
+  "theme": "dark",
+  "seed": 4
+}

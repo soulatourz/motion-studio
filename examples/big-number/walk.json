@@ -1,0 +1,27 @@
+{
+  "theme": "paper",
+  "beats": [
+    {
+      "title": "Walk around Earth",
+      "kicker": "it takes about",
+      "value": 50,
+      "unit": "million steps",
+      "visual": "globe",
+      "dots": 50,
+      "legend": "= 1 million steps",
+      "bar": {"value": 40075, "max": 40075, "start": "0 km", "end": "40,075 km", "suffix": " km"}
+    },
+    {
+      "title": "Walk to the Moon",
+      "kicker": "it takes about",
+      "value": 480,
+      "unit": "million steps",
+      "visual": "circle",
+      "emoji": "🌕",
+      "dots": 48,
+      "legend": "= 10 million steps",
+      "bar": {"value": 384400, "max": 384400, "start": "0 km", "end": "384,400 km", "suffix": " km"},
+      "source": "based on a 0.8 m step"
+    }
+  ]
+}

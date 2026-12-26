@@ -1,0 +1,142 @@
+{
+  "title": "Inside a\nsmartphone",
+  "theme": "dark",
+  "parts": [
+    {
+      "name": "Screen",
+      "note": "OLED + TOUCH GLASS",
+      "shape": "screen",
+      "size": [
+        1.0,
+        0.05,
+        2.0
+      ],
+      "material": "glossy",
+      "color": "#0c0c0e",
+      "screen": [
+        "#3b6cff",
+        "#b04dff"
+      ],
+      "text": "9:41"
+    },
+    {
+      "name": "Frame",
+      "note": "ALUMINIUM",
+      "shape": "shell",
+      "size": [
+        1.04,
+        0.12,
+        2.04
+      ],
+      "radius": 0.16,
+      "holes": [
+        {
+          "x": 0,
+          "z": 0,
+          "w": 0.9,
+          "d": 0.94,
+          "round": 0.18
+        }
+      ],
+      "material": "aluminum"
+    },
+    {
+      "name": "Logic board",
+      "note": "CHIP + MEMORY",
+      "shape": "board",
+      "size": [
+        0.8,
+        0.05,
+        0.9
+      ],
+      "chips": 2,
+      "material": "pcb",
+      "color": "#1d3b2a"
+    },
+    {
+      "name": "Battery",
+      "note": "LITHIUM-ION, 4,000 mAh",
+      "shape": "slab",
+      "size": [
+        0.86,
+        0.1,
+        1.15
+      ],
+      "radius": 0.06,
+      "material": "matte",
+      "color": "#2c2c31"
+    },
+    {
+      "name": "Camera",
+      "note": "3 LENSES",
+      "shape": "group",
+      "size": [
+        0.62,
+        0.1,
+        0.62
+      ],
+      "children": [
+        {
+          "shape": "slab",
+          "size": [
+            0.62,
+            0.07,
+            0.62
+          ],
+          "radius": 0.16,
+          "material": "glass",
+          "color": "#9aa3b5"
+        },
+        {
+          "shape": "lens",
+          "size": [
+            0.24,
+            0.09
+          ],
+          "offset": [
+            -0.14,
+            0.06,
+            -0.14
+          ]
+        },
+        {
+          "shape": "lens",
+          "size": [
+            0.24,
+            0.09
+          ],
+          "offset": [
+            0.14,
+            0.06,
+            -0.14
+          ]
+        },
+        {
+          "shape": "lens",
+          "size": [
+            0.24,
+            0.09
+          ],
+          "offset": [
+            -0.14,
+            0.06,
+            0.14
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Back glass",
+      "note": "WIRELESS CHARGING",
+      "shape": "slab",
+      "size": [
+        1.0,
+        0.05,
+        2.0
+      ],
+      "radius": 0.16,
+      "material": "glossy",
+      "color": "#d9dbe0"
+    }
+  ]
+}

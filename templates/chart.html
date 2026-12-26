@@ -1,0 +1,329 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<link rel="stylesheet" href="../engine/fonts.css">
+<style>html,body{margin:0;background:#000;overflow:hidden}</style>
+<script src="../engine/lib.js"></script>
+</head>
+<body>
+<script>
+/* chart — animated chart reel. Reads window.SPEC (see docs/chart.md). */
+const DEFAULT_SPEC = {
+  title: "Books read\nthis year",
+  label: "TOTAL BOOKS",
+  type: "bar",
+  bars: [ { label: "Jan", value: 3 }, { label: "Feb", value: 5 }, { label: "Mar", value: 4 }, { label: "Apr", value: 8 } ],
+  highlight: "max",
+  theme: "midnight",
+};
+const S = Object.assign({}, DEFAULT_SPEC, window.SPEC || {});
+const HALF = S.layout === 'half' || (S.height > 0 && S.height <= 1100);   // the top half of a split-screen reel
+const W = S.width || 1080, H = S.height || (HALF ? 960 : 1920);
+const THEMES = {
+  midnight: { bg0: '#2b1850', bg1: '#0c0a18', glow: 'rgba(255,60,150,0.16)', text: '#ffffff', sub: '#b8b0cf',
+    card0: 'rgba(44,32,70,0.92)', card1: 'rgba(22,17,38,0.95)', cardLine: 'rgba(255,255,255,0.10)', grid: 'rgba(255,255,255,0.08)',
+    axis: '#8e86a6', label: '#c9c1de', bar0: '#a0175c', bar1: '#ff4f9a', hi0: '#ff3d7a', hi1: '#ffc070',
+    tipBg: '#ffffff', tipText: '#15111f', tipSub: '#4a4458', dot: '#ff4a4a', live: '#3ee07a', chipBg: 'rgba(255,255,255,0.09)' },
+  light: { bg0: '#ffffff', bg1: '#ecebf5', glow: 'rgba(100,90,255,0.10)', text: '#15121f', sub: '#6b6680',
+    card0: '#ffffff', card1: '#fafaff', cardLine: 'rgba(20,10,60,0.08)', grid: 'rgba(20,10,60,0.07)',
+    axis: '#9a95ab', label: '#5b5670', bar0: '#c9c4ff', bar1: '#7b6cff', hi0: '#5b3df5', hi1: '#ff6fa8',
+    tipBg: '#15121f', tipText: '#ffffff', tipSub: '#c9c4dd', dot: '#ff4a6e', live: '#1fbf63', chipBg: 'rgba(20,10,60,0.06)' },
+  ocean: { bg0: '#0e3350', bg1: '#06111d', glow: 'rgba(40,200,255,0.16)', text: '#ffffff', sub: '#a8c3d6',
+    card0: 'rgba(18,48,72,0.92)', card1: 'rgba(8,22,36,0.95)', cardLine: 'rgba(255,255,255,0.10)', grid: 'rgba(255,255,255,0.08)',
+    axis: '#7f9cb2', label: '#bcd3e3', bar0: '#0b5d8f', bar1: '#2fc3ff', hi0: '#19a7ff', hi1: '#7dffcf',
+    tipBg: '#ffffff', tipText: '#0b1622', tipSub: '#43586a', dot: '#ff5a5a', live: '#3ee07a', chipBg: 'rgba(255,255,255,0.09)' },
+  money: { bg0: '#123a26', bg1: '#06120b', glow: 'rgba(60,255,140,0.14)', text: '#ffffff', sub: '#a9cbb6',
+    card0: 'rgba(20,52,34,0.92)', card1: 'rgba(8,24,15,0.95)', cardLine: 'rgba(255,255,255,0.10)', grid: 'rgba(255,255,255,0.08)',
+    axis: '#86a795', label: '#c4dccd', bar0: '#11703f', bar1: '#38e27f', hi0: '#22c96b', hi1: '#e8ff7a',
+    tipBg: '#ffffff', tipText: '#0b1a12', tipSub: '#45604f', dot: '#ff5a5a', live: '#e8ff7a', chipBg: 'rgba(255,255,255,0.09)' }
+};
+const T = Object.assign({}, THEMES[S.theme] || THEMES.midnight, S.colors || {});
+const items = (S.bars || S.points || []).map(b => ({ label: String(b.label), value: Number(b.value), note: b.note }));
+const N = items.length;
+const total = S.total !== undefined ? Number(S.total) : items.reduce((a, b) => a + b.value, 0);
+const fmtOpts = { prefix: S.prefix || '', suffix: S.suffix || '' };
+const fmtVal = v => L.fmt(v, S.format || 'compact', fmtOpts);
+const fmtTotal = v => L.fmt(v, S.totalFormat || S.format || 'compact', fmtOpts);
+let hiIndex = -1;
+if (S.highlight === 'max' || S.highlight === undefined) hiIndex = items.reduce((bi, b, i) => b.value > items[bi].value ? i : bi, 0);
+else if (S.highlight === 'last') hiIndex = N - 1;
+else if (typeof S.highlight === 'number') hiIndex = S.highlight;
+else if (typeof S.highlight === 'string') hiIndex = items.findIndex(b => b.label === S.highlight);
+const showTip = S.tooltip !== false && hiIndex >= 0;
+
+// ----- timing (seconds) -----
+const tTitle = 0.1, tCard = 0.7, tBars = 1.5, barDur = 1.0;
+const stagger = Math.min(0.16, 1.6 / Math.max(1, N));
+const tBarsEnd = tBars + stagger * (N - 1) + barDur;
+const tTip = tBarsEnd + 0.15, tZoom = tTip + 0.5, zoomDur = 2.0;
+const DURATION = S.duration || Math.max(7, tZoom + zoomDur + 1.2);
+
+// ----- layout -----
+// half: the card fills the frame and the headline is a small line inside it (the speaker says the rest)
+const cardX = HALF ? 48 : 64, cardW = W - 2 * cardX, cardY = HALF ? 50 : 700, cardH = HALF ? H - 100 : 820;
+const chartL = cardX + 150, chartR = cardX + cardW - 50, chartT = cardY + (HALF ? 350 : 330), chartB = cardY + cardH - 120;
+function niceStep(raw) { const p = Math.pow(10, Math.floor(Math.log10(raw))); const f = raw / p; return (f <= 1 ? 1 : f <= 2 ? 2 : f <= 2.5 ? 2.5 : f <= 5 ? 5 : 10) * p; }
+const maxV = Math.max(...items.map(b => b.value), 1);
+const step = niceStep(maxV * 1.12 / 4);
+const yMax = step * Math.ceil(maxV * 1.12 / step);
+const yOf = v => chartB - (v / yMax) * (chartB - chartT);
+const slot = (chartR - chartL) / Math.max(1, N);
+const barW = Math.min(110, slot * 0.64);
+const xOf = i => chartL + slot * (i + 0.5);
+
+const ctx = L.setupCanvas(W, H);
+
+function background(t) {
+  const g = ctx.createRadialGradient(W / 2, H * 0.18, 50, W / 2, H * 0.45, H * 0.85);
+  g.addColorStop(0, T.bg0); g.addColorStop(1, T.bg1);
+  ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+  const k = 0.75 + 0.25 * Math.sin(t * 1.3);
+  const g2 = ctx.createRadialGradient(W / 2, chartB, 10, W / 2, chartB, 700);
+  g2.addColorStop(0, T.glow.replace(/[\d.]+\)$/, m => (parseFloat(m) * k) + ')')); g2.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = g2; ctx.fillRect(0, 0, W, H);
+}
+
+function title(t) {
+  if (HALF) return;
+  ctx.fillStyle = T.text; ctx.textBaseline = 'alphabetic';
+  ctx.letterSpacing = '-5px';
+  const size = L.fitFont(ctx, S.title, 900, 'Inter', 132, W - 140, 2, 70);
+  const lines = String(S.title).includes('\n') ? String(S.title).split('\n') : L.wrap(ctx, S.title, W - 140);
+  const lh = size * 0.98;
+  const top = 330 + (2 - lines.length) * lh * 0.5;
+  L.riseWords(ctx, lines, W / 2, top + size * 0.8, lh, t, tTitle, { stagger: 0.07, dur: 0.6, rise: 50 });
+  ctx.letterSpacing = '0px';
+  if (S.subtitle) {
+    ctx.font = '500 38px Inter'; ctx.fillStyle = T.sub; ctx.textAlign = 'center';
+    const k = L.ep(t, tTitle + 0.45, 0.6);
+    ctx.globalAlpha = k;
+    ctx.fillText(S.subtitle, W / 2, top + lh * lines.length + 70 + (1 - k) * 20);
+    ctx.globalAlpha = 1;
+  }
+}
+
+function card(t) {
+  const k = L.ep(t, tCard, 0.8, 'outQuint');
+  if (k <= 0) return 0;
+  ctx.save();
+  ctx.globalAlpha = k;
+  ctx.translate(0, (1 - k) * 90);
+  // shadow + body
+  ctx.shadowColor = 'rgba(0,0,0,0.45)'; ctx.shadowBlur = 60; ctx.shadowOffsetY = 20;
+  const g = ctx.createLinearGradient(0, cardY, 0, cardY + cardH);
+  g.addColorStop(0, T.card0); g.addColorStop(1, T.card1);
+  L.roundRect(ctx, cardX, cardY, cardW, cardH, 46); ctx.fillStyle = g; ctx.fill();
+  ctx.shadowColor = 'transparent';
+  ctx.lineWidth = 2; ctx.strokeStyle = T.cardLine; ctx.stroke();
+
+  // label + live dot
+  const kl = L.ep(t, tCard + 0.35, 0.5);
+  ctx.globalAlpha = k * kl;
+  ctx.font = '700 28px Inter'; ctx.letterSpacing = '4px'; ctx.fillStyle = T.label; ctx.textAlign = 'left';
+  ctx.fillText(S.label || 'TOTAL', cardX + 56, cardY + 92);
+  const lw = ctx.measureText(S.label || 'TOTAL').width;
+  ctx.letterSpacing = '0px';
+  ctx.beginPath(); ctx.arc(cardX + 56 + lw + 14, cardY + 82, 7, 0, 7);
+  ctx.fillStyle = T.live; ctx.globalAlpha = k * kl * (0.6 + 0.4 * Math.sin(t * 5)); ctx.fill();
+  ctx.globalAlpha = k * kl;
+
+  // half: the headline as one line at the bottom of the label row
+  if (HALF && S.title) {
+    ctx.save(); ctx.font = '700 34px Inter'; ctx.fillStyle = T.sub; ctx.textAlign = 'left';
+    let tt = String(S.title).replace(/\n/g, ' ');
+    const room = cardW - 112;
+    while (ctx.measureText(tt).width > room && tt.length > 4) tt = tt.slice(0, -2).trimEnd() + '…';
+    ctx.fillText(tt, cardX + 56, cardY + 302); ctx.restore();
+  }
+  // total counter
+  const kc = L.ep(t, tBars, tBarsEnd - tBars + 0.3, 'outExpo');
+  ctx.font = '900 168px Inter'; ctx.letterSpacing = '-6px'; ctx.fillStyle = T.text;
+  ctx.fillText(fmtTotal(total * kc), cardX + 48, cardY + 250);
+  ctx.letterSpacing = '0px';
+
+  // chip
+  if (S.chip) {
+    ctx.font = '600 26px Inter';
+    const cw = ctx.measureText(S.chip).width + 40;
+    const cx = cardX + cardW - 50 - cw, cy = cardY + 60;
+    L.roundRect(ctx, cx, cy, cw, 50, 25); ctx.fillStyle = T.chipBg; ctx.fill();
+    ctx.fillStyle = T.text; ctx.textAlign = 'center'; ctx.fillText(S.chip, cx + cw / 2, cy + 34);
+    if (S.chipSub) { ctx.font = '500 25px Inter'; ctx.fillStyle = T.axis; ctx.textAlign = 'right'; ctx.fillText(S.chipSub, cardX + cardW - 56, cy + 96); }
+  }
+
+  // grid
+  const kg = L.ep(t, tCard + 0.5, 0.9, 'inOut');
+  ctx.font = '600 26px Inter'; ctx.textAlign = 'right';
+  for (let v = 0; v <= yMax + 1e-6; v += step) {
+    const y = yOf(v);
+    ctx.globalAlpha = k * kg;
+    ctx.fillStyle = T.axis; ctx.fillText(L.compact(v), chartL - 26, y + 9);
+    ctx.strokeStyle = T.grid; ctx.lineWidth = 2; ctx.setLineDash([6, 10]);
+    ctx.beginPath(); ctx.moveTo(chartL, y); ctx.lineTo(L.lerp(chartL, chartR, kg), y); ctx.stroke(); ctx.setLineDash([]);
+  }
+  ctx.restore();
+  return k;
+}
+
+function bars(t, cardK) {
+  if (cardK <= 0) return;
+  ctx.save();
+  ctx.translate(0, (1 - cardK) * 90);
+  ctx.globalAlpha = cardK;
+  const pulse = L.ep(t, tTip - 0.1, 0.5, 'out');
+  for (let i = 0; i < N; i++) {
+    const b = items[i];
+    const k = L.ep(t, tBars + i * stagger, barDur, 'outQuint');
+    const x = xOf(i);
+    // day label
+    const isHi = i === hiIndex;
+    ctx.font = (isHi && pulse > 0.5 ? '800 ' : '600 ') + '32px Inter'; ctx.textAlign = 'center';
+    ctx.fillStyle = isHi && pulse > 0.5 ? T.text : T.label;
+    ctx.globalAlpha = cardK * L.ep(t, tBars - 0.2 + i * stagger * 0.5, 0.5);
+    ctx.fillText(b.label, x, chartB + 62);
+    ctx.globalAlpha = cardK;
+    if (k <= 0) continue;
+    const top = yOf(b.value * k);
+    const h = chartB - top;
+    const g = ctx.createLinearGradient(0, chartB, 0, yOf(b.value));
+    if (isHi) { g.addColorStop(0, T.hi0); g.addColorStop(1, T.hi1); } else { g.addColorStop(0, T.bar0); g.addColorStop(1, T.bar1); }
+    if (isHi && pulse > 0) { ctx.shadowColor = T.hi1; ctx.shadowBlur = 50 * pulse; }
+    L.roundRect(ctx, x - barW / 2, top, barW, Math.max(h, 2), Math.min(18, h / 2));
+    ctx.fillStyle = g; ctx.fill();
+    ctx.shadowBlur = 0;
+    // top sheen
+    const sh = ctx.createLinearGradient(x - barW / 2, 0, x + barW / 2, 0);
+    sh.addColorStop(0, 'rgba(255,255,255,0.18)'); sh.addColorStop(0.5, 'rgba(255,255,255,0)');
+    ctx.fillStyle = sh; ctx.fill();
+    // value
+    const hidden = showTip && t > tTip + 0.05 && (isHi || (TIP && TIP.covered.includes(i)));
+    if (!hidden) {
+      ctx.font = '800 34px Inter'; ctx.fillStyle = T.text; ctx.textAlign = 'center';
+      ctx.globalAlpha = cardK * L.clamp(k * 3 - 0.3);
+      ctx.fillText(fmtVal(b.value * k), x, top - 20);
+      ctx.globalAlpha = cardK;
+    }
+  }
+  ctx.restore();
+}
+
+function lineChart(t, cardK) {
+  if (cardK <= 0) return;
+  ctx.save(); ctx.translate(0, (1 - cardK) * 90); ctx.globalAlpha = cardK;
+  const k = L.ep(t, tBars, tBarsEnd - tBars, 'inOut');
+  const pts = items.map((b, i) => [xOf(i), yOf(b.value)]);
+  const upto = k * (N - 1);
+  const path = () => {
+    ctx.beginPath(); ctx.moveTo(pts[0][0], pts[0][1]);
+    for (let i = 1; i <= Math.ceil(upto) && i < N; i++) {
+      const f = Math.min(1, upto - (i - 1));
+      const [x0, y0] = pts[i - 1], [x1, y1] = pts[i];
+      const cx = (x0 + x1) / 2;
+      // partial cubic: sample to f
+      const steps = 24; for (let s = 1; s <= steps * f; s++) {
+        const u = s / steps;
+        const bx = (1 - u) ** 3 * x0 + 3 * (1 - u) ** 2 * u * cx + 3 * (1 - u) * u * u * cx + u ** 3 * x1;
+        const by = (1 - u) ** 3 * y0 + 3 * (1 - u) ** 2 * u * y0 + 3 * (1 - u) * u * u * y1 + u ** 3 * y1;
+        ctx.lineTo(bx, by);
+      }
+    }
+  };
+  // area
+  path(); const endX = L.lerp(pts[0][0], pts[N - 1][0], k);
+  ctx.lineTo(endX, chartB); ctx.lineTo(pts[0][0], chartB); ctx.closePath();
+  const ga = ctx.createLinearGradient(0, chartT, 0, chartB); ga.addColorStop(0, T.bar1 + '66'); ga.addColorStop(1, T.bar1 + '00');
+  ctx.fillStyle = ga; ctx.fill();
+  path(); ctx.lineWidth = 9; ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+  const gl = ctx.createLinearGradient(chartL, 0, chartR, 0); gl.addColorStop(0, T.bar1); gl.addColorStop(1, T.hi1);
+  ctx.strokeStyle = gl; ctx.shadowColor = T.bar1; ctx.shadowBlur = 24; ctx.stroke(); ctx.shadowBlur = 0;
+  items.forEach((b, i) => {
+    const kp = L.ep(t, tBars + (i / Math.max(1, N - 1)) * (tBarsEnd - tBars) - 0.05, 0.35, 'outBack');
+    ctx.font = '600 32px Inter'; ctx.textAlign = 'center'; ctx.fillStyle = T.label;
+    ctx.globalAlpha = cardK * L.ep(t, tBars - 0.2, 0.5); ctx.fillText(b.label, pts[i][0], chartB + 62); ctx.globalAlpha = cardK;
+    if (kp <= 0) return;
+    ctx.beginPath(); ctx.arc(pts[i][0], pts[i][1], 13 * kp, 0, 7); ctx.fillStyle = i === hiIndex ? T.hi1 : T.text; ctx.fill();
+    if (!(showTip && t > tTip + 0.1 && (i === hiIndex || (TIP && TIP.covered.includes(i))))) {
+      ctx.font = '800 32px Inter'; ctx.fillStyle = T.text; ctx.globalAlpha = cardK * L.clamp(kp);
+      ctx.fillText(fmtVal(b.value), pts[i][0], pts[i][1] - 34); ctx.globalAlpha = cardK;
+    }
+  });
+  ctx.restore();
+}
+
+function tipBox() {
+  const b = items[hiIndex];
+  const x = xOf(hiIndex), yTop = yOf(b.value);
+  const note = b.note || b.label;
+  ctx.save();
+  ctx.font = '900 84px Inter'; ctx.letterSpacing = '-3px';
+  const vw = ctx.measureText(fmtVal(b.value)).width;
+  ctx.font = '600 36px Inter'; ctx.letterSpacing = '0px';
+  const nw = ctx.measureText(note).width + 34;
+  ctx.restore();
+  const tw = Math.max(vw, nw) + 70, th = 176;
+  let tx = x - barW / 2 - 26 - tw, pointRight = true;
+  if (tx < cardX + 20) { tx = x + barW / 2 + 26; pointRight = false; }
+  // keep the card above the bars it covers
+  let coveredTop = Infinity; const covered = [];
+  items.forEach((o, i) => { if (i === hiIndex) return; const bx = xOf(i); if (bx + barW / 2 > tx && bx - barW / 2 < tx + tw) { covered.push(i); coveredTop = Math.min(coveredTop, yOf(o.value)); } });
+  let ty = Math.min(yTop - 10, coveredTop - 70 - th);
+  ty = Math.max(ty, chartT - (HALF ? 34 : 90));
+  return { b, x, yTop, note, tw, th, tx, ty, pointRight, covered };
+}
+let TIP = null;
+function tooltip(t) {
+  if (!showTip) return;
+  const k = L.ep(t, tTip, 0.55, 'outBack');
+  if (k <= 0) return;
+  const { b, note, tw, th, tx, ty, pointRight } = TIP || (TIP = tipBox());
+  ctx.save();
+  const ox = pointRight ? tx + tw : tx, oy = ty + th / 2;
+  ctx.translate(ox, oy); ctx.scale(k, k); ctx.translate(-ox, -oy);
+  ctx.shadowColor = 'rgba(0,0,0,0.35)'; ctx.shadowBlur = 40; ctx.shadowOffsetY = 14;
+  L.roundRect(ctx, tx, ty, tw, th, 30); ctx.fillStyle = T.tipBg; ctx.fill();
+  ctx.beginPath();
+  if (pointRight) { ctx.moveTo(tx + tw - 2, oy - 18); ctx.lineTo(tx + tw + 18, oy); ctx.lineTo(tx + tw - 2, oy + 18); }
+  else { ctx.moveTo(tx + 2, oy - 18); ctx.lineTo(tx - 18, oy); ctx.lineTo(tx + 2, oy + 18); }
+  ctx.fill();
+  ctx.shadowColor = 'transparent';
+  ctx.fillStyle = T.tipText; ctx.textAlign = 'left';
+  ctx.font = '900 84px Inter'; ctx.letterSpacing = '-3px';
+  ctx.fillText(fmtVal(b.value), tx + 36, ty + 96);
+  ctx.letterSpacing = '0px';
+  ctx.beginPath(); ctx.arc(tx + 46, ty + 133, 10, 0, 7); ctx.fillStyle = T.dot; ctx.fill();
+  ctx.font = '600 36px Inter'; ctx.fillStyle = T.tipSub; ctx.fillText(note, tx + 68, ty + 146);
+  ctx.restore();
+}
+
+window.renderFrame = (t) => {
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  background(t);
+  // camera push-in towards the highlighted value at the end
+  const z = S.zoom === false || hiIndex < 0 ? 0 : L.ep(t, tZoom, zoomDur, 'inOut');
+  const zoom = 1 + (HALF ? 0.07 : 0.28) * z;   // half: a small push, the whole card stays in the frame
+  const fx = hiIndex >= 0 && !HALF ? W / 2 + (xOf(hiIndex) - W / 2) * 0.2 : W / 2;
+  const fy = HALF ? H / 2 : (cardY + chartB) / 2 + 30;
+  const px = L.lerp(W / 2, fx, z), py = L.lerp(H / 2, fy, z);
+  ctx.setTransform(zoom, 0, 0, zoom, W / 2 - zoom * px, H / 2 - zoom * py);
+  title(t);
+  const k = card(t);
+  if (S.type === 'line') lineChart(t, k); else bars(t, k);
+  tooltip(t);
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  // vignette
+  const v = ctx.createRadialGradient(W / 2, H / 2, H * 0.35, W / 2, H / 2, H * 0.75);
+  v.addColorStop(0, 'rgba(0,0,0,0)'); v.addColorStop(1, 'rgba(0,0,0,0.35)');
+  ctx.fillStyle = v; ctx.fillRect(0, 0, W, H);
+};
+
+window.sceneReady = (async () => {
+  await L.loadFonts();
+  if (showTip) TIP = tipBox();
+  window.renderFrame(0);
+  L.autoplay(DURATION);
+  return { width: W, height: H, duration: DURATION, fps: S.fps || 30 };
+})();
+</script>
+</body>
+</html>
